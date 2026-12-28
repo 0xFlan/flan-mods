@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Validate one rs-mod-decl/1 JSON mod file for RetailStack.
+
+Mirror of the loader-side strict parser (loader/rs/rs_decl_parse.cpp).
+Exit 0 valid, 1 invalid, 2 usage/read error.  Stdlib only.
+"""
+import json
+import math
+import re
+import sys
+from pathlib import Path
+
+MAX_BYTES = 8192
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{1,31}$")
+CAPS = {"player": 1 << 0, "vehicle": 1 << 1, "world": 1 << 2, "ui": 1 << 4, "config": 1 << 5}
+CALLS = {
+    "player.heal": ("player", ["int"]),
+    "player.set_wanted": ("player", ["int"]),
+    "player.set_invincible": ("player", ["bool"]),
+    "vehicle.repair": ("vehicle", []),
+    "vehicle.set_god": ("vehicle", ["bool"]),
+    "vehicle.boost": ("vehicle", []),
+    "vehicle.remove": ("vehicle", []),
+    "world.set_weather": ("world", ["int"]),
+    "world.set_time": ("world", ["int", "int"]),
+    "world.freeze_time": ("world", ["bool"]),
+    "world.notify": ("world", ["string"]),
+}
+RANGES = {
+    ("player.heal", 0): (0, 10000),
+    ("player.set_wanted", 0): (0, 5),
+    ("world.set_weather", 0): (0, 63),
+    ("world.set_time", 0): (0, 23),
+    ("world.set_time", 1): (0, 59),
+}
+ITEM_TYPES = {"toggle", "number", "choice", "action", "info"}
+CFG_TYPES = {"bool", "int", "float", "choice"}
+
+
+class Invalid(Exception):
+    pass
+
+
+def fail(msg):
+    raise Invalid(msg)
+
+
+class Pairs(list):
+    pass
+
+
+def pairs_hook(pairs):
+    out = Pairs()
+    seen = set()
+    for key, value in pairs:
+        if key in seen:
+            fail(f"duplicate object key: {key}")
+        seen.add(key)
+        out.append((key, value))
+    return out
+
+
+def to_obj(value, allowed, where):
+    if not isinstance(value, Pairs):
+        fail(f"{where}: object expected")
+    obj = {}
+    for key, val in value:
+        if key not in allowed:
+            fail(f"{where}: unknown field {key!r}")
+        obj[key] = val
+    return obj
+
+
+def to_str(value, max_len, where, allow_empty=False):
+    if not isinstance(value, str):
+        fail(f"{where}: string expected")
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeEncodeError:
+        fail(f"{where}: invalid UTF-8")
+    if len(encoded) > max_len or (not allow_empty and not value):
+        fail(f"{where}: string length out of range")
+    if "\x00" in value:
+        fail(f"{where}: NUL in string")
+    return value
+
+
+def is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def to_int32(value, where):
+    if not is_int(value) or not (-(2**31) <= value <= 2**31 - 1):
+        fail(f"{where}: 32-bit integer expected")
+    return value
+
+
+def to_number(value, where):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        fail(f"{where}: number expected")
+    if isinstance(value, float) and not math.isfinite(value):
+        fail(f"{where}: number out of range")
+    return value
+
+
+def parse_configs(value):
+    if not isinstance(value, list) or len(value) > 16:
+        fail("config: array of at most 16 entries expected")
+    configs = {}
+    order = []
+    for i, raw in enumerate(value):
+        where = f"config[{i}]"
+        obj = to_obj(raw, {"key", "type", "default", "min", "max", "step", "choices"}, where)
+        for req in ("key", "type", "default"):
+            if req not in obj:
+                fail(f"{where}: missing {req}")
+        key = to_str(obj["key"], 32, f"{where}.key")
+        if not ID_RE.match(key):
+            fail(f"{where}.key: bad config key")
+        if key in configs:
+            fail(f"{where}.key: duplicate config key")
+        typ = to_str(obj["type"], 8, f"{where}.type")
+        if typ not in CFG_TYPES:
+            fail(f"{where}: unknown config type")
+        default = obj["default"]
+        cfg = {"key": key, "type": typ}
+        if typ == "bool":
+            if not isinstance(default, bool):
+                fail(f"{where}.default: bool expected")
+            if any(k in obj for k in ("min", "max", "step", "choices")):
+                fail(f"{where}: bool config takes no range or choices")
+            cfg["default"] = default
+        elif typ == "int":
+            if "choices" in obj:
+                fail(f"{where}: int config takes no choices")
+            cfg["default"] = to_int32(default, f"{where}.default")
+            lo, hi = -(2**31), 2**31 - 1
+            for name in ("min", "max"):
+                if name in obj:
+                    cfg[name] = to_int32(obj[name], f"{where}.{name}")
+            if "min" in cfg and "max" in cfg and cfg["min"] > cfg["max"]:
+                fail(f"{where}: min > max")
+            if "min" in cfg and cfg["default"] < cfg["min"]:
+                fail(f"{where}: default < min")
+            if "max" in cfg and cfg["default"] > cfg["max"]:
+                fail(f"{where}: default > max")
+            if "step" in obj:
+                if not is_int(obj["step"]) or obj["step"] < 1:
+                    fail(f"{where}.step: positive integer expected")
+                cfg["step"] = obj["step"]
+        elif typ == "float":
+            if "choices" in obj:
+                fail(f"{where}: float config takes no choices")
+            cfg["default"] = float(to_number(default, f"{where}.default"))
+            if abs(cfg["default"]) > 1e9:
+                fail(f"{where}.default: out of range")
+            for name in ("min", "max", "step"):
+                if name in obj:
+                    cfg[name] = float(to_number(obj[name], f"{where}.{name}"))
+                    if abs(cfg[name]) > 1e9:
+                        fail(f"{where}.{name}: out of range")
+            if "step" in cfg and not cfg["step"] > 0:
+                fail(f"{where}.step: must be positive")
+            if "min" in cfg and "max" in cfg and cfg["min"] > cfg["max"]:
+                fail(f"{where}: min > max")
+            if "min" in cfg and cfg["default"] < cfg["min"]:
+                fail(f"{where}: default < min")
+            if "max" in cfg and cfg["default"] > cfg["max"]:
+                fail(f"{where}: default > max")
+        else:  # choice
+            if any(k in obj for k in ("min", "max", "step")):
+                fail(f"{where}: choice config takes no min, max or step")
+            choices = obj.get("choices")
+            if not isinstance(choices, list) or not (2 <= len(choices) <= 16):
+                fail(f"{where}.choices: 2..16 choices expected")
+            strings = []
+            for j, c in enumerate(choices):
+                s = to_str(c, 64, f"{where}.choices[{j}]")
+                if s in strings:
+                    fail(f"{where}.choices: duplicate choice string")
+                strings.append(s)
+            default_name = to_str(default, 64, f"{where}.default")
+            if default_name not in strings:
+                fail(f"{where}.default: not in choices")
+            cfg["choices"] = strings
+            cfg["default"] = default_name
+        configs[key] = cfg
+        order.append(cfg)
+    return configs, order
+
+
+def config_matches(cfg_type, target):
+    if target == "bool":
+        return cfg_type == "bool"
+    if target == "int":
+        return cfg_type in ("int", "choice")
+    if target == "float":
+        return cfg_type in ("int", "float")
+    if target == "string":
+        return cfg_type == "choice"
+    return False
+
+
+def validate_doc(data, filename=None):
+    if len(data) > MAX_BYTES:
+        fail("file too large")
+    if data.startswith(b"\xef\xbb\xbf"):
+        fail("UTF-8 BOM is not allowed")
+    if b"\x00" in data:
+        fail("NUL byte in file")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        fail("invalid UTF-8")
+    try:
+        root_raw = json.loads(
+            text,
+            object_pairs_hook=pairs_hook,
+            parse_constant=lambda c: fail(f"bad JSON constant: {c}"),
+        )
+    except Invalid:
+        raise
+    except json.JSONDecodeError as exc:
+        fail(f"bad JSON: {exc.msg}")
+    root = to_obj(
+        root_raw,
+        {"format", "id", "name", "version", "author", "capabilities", "config", "page"},
+        "root",
+    )
+    for req in ("format", "id", "name", "version", "author", "capabilities", "page"):
+        if req not in root:
+            fail(f"root: missing {req}")
+    if root["format"] != "rs-mod-decl/1":
+        fail("format must be rs-mod-decl/1")
+    mod_id = to_str(root["id"], 32, "id")
+    if not ID_RE.match(mod_id):
+        fail("bad mod id")
+    if filename is not None and filename != mod_id + ".json":
+        fail("mod id does not match file name")
+    to_str(root["name"], 64, "name")
+    to_str(root["version"], 32, "version")
+    to_str(root["author"], 64, "author")
+    caps_raw = root["capabilities"]
+    if not isinstance(caps_raw, list) or len(caps_raw) > 5:
+        fail("capabilities: array of at most 5 entries expected")
+    caps = 0
+    for i, cap in enumerate(caps_raw):
+        name = to_str(cap, 16, f"capabilities[{i}]")
+        if name not in CAPS:
+            fail(f"capabilities[{i}]: unknown capability")
+        if caps & CAPS[name]:
+            fail(f"capabilities[{i}]: duplicate capability")
+        caps |= CAPS[name]
+    configs, cfg_order = parse_configs(root.get("config", []))
+    page = to_obj(root["page"], {"title", "items"}, "page")
+    if "title" not in page or "items" not in page:
+        fail("page: needs title and items")
+    to_str(page["title"], 64, "page.title")
+    items = page["items"]
+    if not isinstance(items, list) or len(items) > 32:
+        fail("page.items: array of at most 32 entries expected")
+    seen_items = set()
+    total_actions = 0
+    total_args = 0
+    for i, raw in enumerate(items):
+        where = f"page.items[{i}]"
+        item = to_obj(raw, {"type", "id", "label", "text", "config", "actions"}, where)
+        for req in ("type", "id", "label"):
+            if req not in item:
+                fail(f"{where}: missing {req}")
+        typ = to_str(item["type"], 16, f"{where}.type")
+        if typ not in ITEM_TYPES:
+            fail(f"{where}: unknown item type")
+        item_id = to_str(item["id"], 32, f"{where}.id")
+        if not ID_RE.match(item_id) or item_id in seen_items:
+            fail(f"{where}.id: bad or duplicate item id")
+        seen_items.add(item_id)
+        to_str(item["label"], 64, f"{where}.label")
+        actions = item.get("actions", [])
+        if not isinstance(actions, list) or len(actions) > 8:
+            fail(f"{where}.actions: array of at most 8 entries expected")
+        if typ == "info":
+            if "text" not in item or "config" in item or actions:
+                fail(f"{where}: info item takes text and no config or actions")
+            to_str(item["text"], 512, f"{where}.text", allow_empty=True)
+        else:
+            if "text" in item:
+                fail(f"{where}: text is only for info items")
+            cfg = None
+            if typ == "action":
+                if "config" in item:
+                    fail(f"{where}: action item takes no config")
+                if not actions:
+                    fail(f"{where}: action item needs at least one action")
+            else:
+                if "config" not in item:
+                    fail(f"{where}: item needs a config key")
+                key = to_str(item["config"], 32, f"{where}.config")
+                if not ID_RE.match(key) or key not in configs:
+                    fail(f"{where}.config: config key not found")
+                cfg = configs[key]
+                if (typ == "toggle" and cfg["type"] != "bool") or (
+                    typ == "number" and cfg["type"] not in ("int", "float")
+                ) or (typ == "choice" and cfg["type"] != "choice"):
+                    fail(f"{where}.config: config type mismatch")
+        for j, raw_action in enumerate(actions):
+            awhere = f"{where}.actions[{j}]"
+            action = to_obj(raw_action, {"call", "args"}, awhere)
+            if "call" not in action:
+                fail(f"{awhere}: missing call")
+            call = to_str(action["call"], 64, f"{awhere}.call")
+            if call not in CALLS:
+                fail(f"{awhere}: unknown call")
+            cap_name, arg_types = CALLS[call]
+            if not (caps & CAPS[cap_name]):
+                fail(f"{awhere}: call capability not declared")
+            args = action.get("args", [])
+            if not isinstance(args, list) or len(args) != len(arg_types):
+                fail(f"{awhere}.args: wrong number of args")
+            for k, arg in enumerate(args):
+                target = arg_types[k]
+                if isinstance(arg, str):
+                    if arg == "$value":
+                        if typ == "toggle":
+                            if target != "bool":
+                                fail(f"{awhere}: $value type mismatch")
+                        elif typ == "number":
+                            if (cfg["type"] == "int" and target != "int") or (
+                                cfg["type"] == "float" and target != "float"
+                            ):
+                                fail(f"{awhere}: $value type mismatch")
+                        else:
+                            fail(f"{awhere}: $value is only for toggle and number items")
+                    else:
+                        if target != "string" or len(arg.encode("utf-8")) > 512:
+                            fail(f"{awhere}: string arg type or length mismatch")
+                elif isinstance(arg, Pairs):
+                    aobj = to_obj(arg, {"config"}, f"{awhere}.args[{k}]")
+                    if "config" not in aobj:
+                        fail(f"{awhere}.args[{k}]: missing config")
+                    key = to_str(aobj["config"], 32, f"{awhere}.args[{k}].config")
+                    if key not in configs or not config_matches(configs[key]["type"], target):
+                        fail(f"{awhere}.args[{k}]: config arg key or type mismatch")
+                elif isinstance(arg, bool):
+                    if target != "bool":
+                        fail(f"{awhere}.args[{k}]: bool arg type mismatch")
+                elif isinstance(arg, (int, float)):
+                    value = arg
+                    lo_hi = RANGES.get((call, k))
+                    if lo_hi is not None and not (lo_hi[0] <= value <= lo_hi[1]):
+                        fail(f"{awhere}.args[{k}]: number arg out of range")
+                    if target == "int":
+                        if not is_int(arg):
+                            fail(f"{awhere}.args[{k}]: int arg expected")
+                    elif target == "float":
+                        if isinstance(arg, float) and not math.isfinite(arg):
+                            fail(f"{awhere}.args[{k}]: number out of range")
+                    else:
+                        fail(f"{awhere}.args[{k}]: number arg type mismatch")
+                else:
+                    fail(f"{awhere}.args[{k}]: unsupported arg value")
+                total_args += 1
+            total_actions += 1
+    if total_actions > 64 or total_args > 128:
+        fail("mod exceeds action or argument limit")
+    return mod_id
+
+
+def main(argv):
+    if len(argv) != 2 or argv[1] in ("-h", "--help"):
+        print("usage: rs-declvalidate <file.json>", file=sys.stderr)
+        return 2
+    path = Path(argv[1])
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        print(f"ERROR: cannot read {path}: {exc}", file=sys.stderr)
+        return 2
+    try:
+        mod_id = validate_doc(data, path.name)
+    except Invalid as exc:
+        print(f"INVALID: {path}: {exc}")
+        return 1
+    print(f"OK: {path} ({mod_id})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

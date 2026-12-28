@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>ElNino eymenhuda's Fork v[[VERSION_PLACEHOLDER]] (built [[BUILD_TIME_PLACEHOLDER]])</title>
+<body style="background:#111;color:#eee;font:24px sans-serif;margin:10%">
+<p id="status">Loading...</p>
+<script>
+(function () {
+  var version = '[[VERSION_PLACEHOLDER]]';
+  var base = '/app/[[APP_DIR_PLACEHOLDER]]/';
+
+  var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+  var uaExact = /(?:^|[^0-9A-Za-z_])PlayStation 5\/14\.42(?![0-9A-Za-z_]|\.\d)/.test(ua);
+  var match = /PlayStation 5\/(\d+\.\d+)/.exec(ua);
+
+  if (!uaExact) {
+    var label = match ? match[1] : 'unknown';
+    document.getElementById('status').textContent = 'Unsupported firmware ' + label + ' (14.42 only).';
+    return;
+  }
+
+  fetch(base + '__complete__').then(function (r) { return r.text(); }).then(function (marker) {
+    if (marker.trim() !== version) throw new Error('Cache incomplete');
+    location.replace(base + 'index.html');
+  }).catch(function () {
+    document.getElementById('status').textContent = 'Cache incomplete. Run the installer again.';
+  });
+})();
+</script>
+</body>
+</html>

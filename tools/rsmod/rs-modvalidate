@@ -1,0 +1,48 @@
+#!/usr/bin/env python3.11
+"""rs-modvalidate — validate a RetailStack .rsmod directory or ZIP."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rsmodlib as lib  # noqa: E402
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise lib.UsageError(message)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = _ArgumentParser(
+        prog="rs-modvalidate",
+        description="Validate a .rsmod pack against rs-mod/1 (docs/contracts/FORMATS.md).",
+    )
+    ap.add_argument("pack", help="path to a .rsmod (ZIP) or unpacked pack directory")
+    ap.add_argument("--allow-unsigned", action="store_true", help="developer mode: allow unsigned packs")
+    ap.add_argument("--pubkey", metavar="HEX", help="expected Ed25519 public key (64 hex chars); verifies signature")
+    ap.add_argument("--allow-builtin", action="store_true", help="internal fixtures only: allow kind=builtin")
+    try:
+        args = ap.parse_args(argv)
+        report = lib.validate_rsmod(
+            args.pack,
+            allow_unsigned=args.allow_unsigned,
+            pubkey_hex=args.pubkey,
+            allow_builtin=args.allow_builtin,
+        )
+    except lib.UsageError as exc:
+        print(json.dumps(lib.report_error("USAGE", str(exc)), indent=2))
+        return 2
+    except Exception as exc:  # never leak a traceback for bad input
+        print(json.dumps(lib.report_error("BAD_PACK", f"unexpected error: {exc}"), indent=2))
+        return 3
+    print(json.dumps(report, indent=2))
+    return 0 if report.get("ok") else 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,1085 @@
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/build.mk vendor/olbase/base/build.mk
+--- /tmp/leonida-pr8-read/base/build.mk	2026-12-26 10:18:16
++++ vendor/olbase/base/build.mk	2026-12-27 12:44:04
+@@ -30,15 +30,22 @@
+ find = $(shell find $(1) -name '$(2)' 2>/dev/null | sort)
+ 
+ CORE_SRC      := $(wildcard base/core/src/*.cpp)
+-MENU_SRC      := $(filter-out menu/tests/%,$(call find,menu,*.cpp))
+-HEADERS       := $(call find,base menu,*.hpp)
++# RetailStack: upstream menu/main.cpp is replaced by our menu/console definition.
++MENU_SRC      := $(filter-out menu/tests/% menu/main.cpp,$(call find,menu,*.cpp))
++# RetailStack own sources live in the repo root, outside vendor/olbase.
++RS_ROOT      ?= ../..
++RS_CORE_SRC  := $(wildcard $(RS_ROOT)/host/rs/*.cpp)
++RS_MENU_SRC  := $(wildcard $(RS_ROOT)/menu/console/*.cpp)
++RS_HEADERS   := $(wildcard $(RS_ROOT)/host/rs/*.h $(RS_ROOT)/host/rs/*.hpp $(RS_ROOT)/menu/console/*.hpp)
++HEADERS       := $(call find,base menu,*.hpp) $(RS_HEADERS)
+ IDS_HDR       := $(GENERATED)/ol_ids.hpp
+ VERSION_HDR   := $(GENERATED)/ol_version.hpp
+ BUILD_HDR     := $(GENERATED)/ol_build.hpp
+ GENERATED_HDR := $(IDS_HDR) $(VERSION_HDR) $(BUILD_HDR)
+ 
+ # Menu code sees the public headers only.
+-PUBLIC_INC  := -Ibase/include -I$(GENERATED) -iquote menu -iquote menu/pages
++PUBLIC_INC  := -Ibase/include -I$(GENERATED) -iquote menu -iquote menu/pages \
++               -I$(RS_ROOT)/sdk/include -I$(RS_ROOT)/host/rs -iquote $(RS_ROOT)/menu/console
+ PRIVATE_INC := -Ibase/core/include
+ # The long lists of the menu have the game's names in them, which are hashed while compiling.
+ LANGUAGE    := -std=c++20 -fconstexpr-steps=8000000
+@@ -91,7 +98,8 @@
+ .PHONY: FORCE
+ FORCE:
+ 
+-OBJ := $(patsubst %.cpp,$(BUILD)/core/%.o,$(CORE_SRC) $(MENU_SRC))
++OBJ := $(patsubst %.cpp,$(BUILD)/core/%.o,$(CORE_SRC) $(MENU_SRC)) \
++       $(patsubst $(RS_ROOT)/%.cpp,$(BUILD)/core/rs/%.o,$(RS_CORE_SRC) $(RS_MENU_SRC))
+ 
+ $(BUILD)/core/base/%.o: base/%.cpp | $(GENERATED_HDR)
+ 	@mkdir -p $(dir $@)
+@@ -101,8 +109,13 @@
+ $(BUILD)/core/menu/%.o: menu/%.cpp | $(GENERATED_HDR)
+ 	@mkdir -p $(dir $@)
+ 	$(call say,CXX   $<)
+-	$(Q)$(CXX_CORE) $(CORE_FLAGS) -MMD -MP -c $< -o $@
++	$(Q)$(CXX_CORE) $(CORE_FLAGS) $(PRIVATE_INC) -MMD -MP -c $< -o $@
+ 
++$(BUILD)/core/rs/%.o: $(RS_ROOT)/%.cpp | $(GENERATED_HDR)
++	@mkdir -p $(dir $@)
++	$(call say,CXX   $<)
++	$(Q)$(CXX_CORE) $(CORE_FLAGS) $(PRIVATE_INC) -MMD -MP -c $< -o $@
++
+ $(eval $(call source_list,$(BUILD)/core.sources,$(OBJ)))
+ 
+ $(BUILD)/core.elf: $(OBJ) base/core/core.ld $(BUILD)/core.sources
+@@ -187,9 +200,9 @@
+ 	$$(Q)$(CXX_TEST) $(TEST_FLAGS) $(3) $(2) -o $$@
+ endef
+ 
+-$(eval $(call TEST_BINARY,base,$(TEST_CORE) $(SUPPORT) base/tests/support/menu.cpp \
++$(eval $(call TEST_BINARY,base,$(TEST_CORE) $(RS_CORE_SRC) $(SUPPORT) base/tests/support/menu.cpp \
+     $(wildcard base/tests/core/*.cpp),))
+-$(eval $(call TEST_BINARY,menu,$(TEST_CORE) $(SUPPORT) $(MENU_SRC) \
++$(eval $(call TEST_BINARY,menu,$(TEST_CORE) $(SUPPORT) $(MENU_SRC) $(RS_CORE_SRC) $(RS_MENU_SRC) \
+     $(call find,menu/tests,*.cpp),))
+ $(eval $(call TEST_BINARY,loader,$(addprefix base/loader/src/,verify.cpp stub.cpp builds.cpp relocations.cpp song.cpp \
+     mp3_decoder.cpp flac_decoder.cpp vorbis_decoder.cpp music_player.cpp code_hooks.cpp) base/core/src/text.cpp \
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/core/include/core/host.hpp vendor/olbase/base/core/include/core/host.hpp
+--- /tmp/leonida-pr8-read/base/core/include/core/host.hpp	2026-12-26 10:18:16
++++ vendor/olbase/base/core/include/core/host.hpp	2026-12-27 16:35:33
+@@ -40,6 +40,12 @@
+     size_t settingsLength;
+ 
+     SharedBlock *shared;
++
++    /* RetailStack additions (appended; the loader fills them). */
++    const void *rsMods;   /* RsModsBlock in the mapped region, or nullptr */
++    size_t rsModsSize;
++    uint32_t rsModCount;
++    uint32_t rsHostFlags; /* RS_HOST_FLAG_* */
+ };
+ 
+ /* The table given to startCore, or nullptr before it. */
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/core/src/core.cpp vendor/olbase/base/core/src/core.cpp
+--- /tmp/leonida-pr8-read/base/core/src/core.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/core/src/core.cpp	2026-12-27 12:43:32
+@@ -22,6 +22,8 @@
+ #include "ol/game.hpp"
+ #include "ol/log.hpp"
+ #include "ol_version.hpp"
++#include "rs_host.h"
++#include "rs_pal.h"
+ 
+ namespace ol {
+ 
+@@ -413,6 +415,11 @@
+     input = {};
+ 
+     loadSettings(host->settings, host->settingsLength);
++    rs_host_init(rs_pal_ol());
++    if (host->gameVersion) {
++        rs_host_set_build(host->gameVersion);
++    }
++    rs_host_set_mods(static_cast<const RsModsBlock *>(host->rsMods), host->rsHostFlags);
+     fitOffsets(config.theme);
+     resetView();
+     resetRendering();
+@@ -454,6 +461,7 @@
+     const Gate::Pass pass = tickGate.enter();
+     if (pass && hasFrameAdvanced()) {
+         runFrame();
++        rs_host_tick(clockMicroseconds() / 1000);
+     }
+ }
+ 
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/core/src/theme.cpp vendor/olbase/base/core/src/theme.cpp
+--- /tmp/leonida-pr8-read/base/core/src/theme.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/core/src/theme.cpp	2026-12-27 10:49:55
+@@ -72,7 +72,7 @@
+ namespace {
+ 
+ constexpr Setting settings[] = {
+-    {"open_left", config.openLeft, openLeftNames, 0},
++    {"open_left", config.openLeft, openLeftNames, 4}, /* RetailStack default: L1 + R3 */
+     {"open_right", config.openRight, openRightNames, 0},
+     {"search_r3", config.search, true},
+     {"accent", config.theme.accent, accentNames, 0},
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/loader/Makefile vendor/olbase/base/loader/Makefile
+--- /tmp/leonida-pr8-read/base/loader/Makefile	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/Makefile	2026-12-27 12:44:04
+@@ -11,8 +11,12 @@
+ include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
+ 
+ SRC      := $(wildcard base/loader/src/*.cpp) base/core/src/text.cpp
++# RetailStack loader-side mod scanner and session markers live in the repo root.
++RS_ROOT  ?= ../..
++RS_SRC   := $(wildcard $(RS_ROOT)/loader/rs/*.cpp)
+ CXXFLAGS := -std=c++20 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-missing-field-initializers -Werror -O2 \
+-            -Ibase/loader/include -Ibase/core/include -Ibase/include -I$(GENERATED) -isystem base/third_party
++            -Ibase/loader/include -Ibase/core/include -Ibase/include -I$(GENERATED) \
++            -I$(RS_ROOT)/sdk/include -I$(RS_ROOT)/host/rs -I$(RS_ROOT)/loader -isystem base/third_party
+ 
+ # A release has neither debug information nor the folders of whoever built it.
+ ifeq ($(RELEASE),1)
+@@ -22,6 +26,9 @@
+ CXXFLAGS += -g
+ endif
+ 
++# RetailStack local patch: no random GNU build-id, so the ELF hash is reproducible.
++LINKFLAGS += -Wl,--build-id=none
++
+ # Only looks at the game: everything that writes to it is off.
+ ifeq ($(CHECK_ONLY),1)
+ CXXFLAGS += -DOL_CHECK_ONLY
+@@ -49,15 +56,21 @@
+ 
+ # One folder of objects for each output, as the flags differ.
+ OBJ_DIR := $(dir $(GENERATED))objects/$(notdir $(basename $(OUT)))
+-OBJ     := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(SRC))
++OBJ     := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(SRC)) \
++           $(patsubst $(RS_ROOT)/%.cpp,$(OBJ_DIR)/rs/%.o,$(RS_SRC))
+ HEADERS := $(wildcard base/third_party/*/* base/loader/include/ol_loader/*.hpp base/core/include/core/*.hpp \
+-           base/include/ol/*.hpp $(GENERATED)/*.hpp)
++           base/include/ol/*.hpp $(GENERATED)/*.hpp) \
++           $(wildcard $(RS_ROOT)/host/rs/*.h $(RS_ROOT)/host/rs/*.hpp $(RS_ROOT)/loader/rs/*.hpp)
+ 
+ .PHONY: all deploy
+ 
+ all: $(OUT)
+ 
+ $(OBJ_DIR)/%.o: %.cpp $(HEADERS) base/loader/Makefile
++	@mkdir -p $(dir $@)
++	@$(CXX) $(CXXFLAGS) -c -o $@ $<
++
++$(OBJ_DIR)/rs/%.o: $(RS_ROOT)/%.cpp $(HEADERS) base/loader/Makefile
+ 	@mkdir -p $(dir $@)
+ 	@$(CXX) $(CXXFLAGS) -c -o $@ $<
+ 
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/loader/include/ol_loader/inject.hpp vendor/olbase/base/loader/include/ol_loader/inject.hpp
+--- /tmp/leonida-pr8-read/base/loader/include/ol_loader/inject.hpp	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/include/ol_loader/inject.hpp	2026-12-27 12:43:31
+@@ -23,6 +23,7 @@
+ /* While the game runs, and without attaching to it: lets the game's own thread ask for memory, copies the core there with
+  * its host table and images, makes only its code executable, and points the game's controller, render and image slots at
+  * it. The game's own code is not changed. If a step fails, the slots are as before; the new memory may stay. */
+-LoadedMenu loadMenu(const Game &game);
++/* safeMode also skips every mod and marks the mods block with RS_MODS_FLAG_SAFE_MODE. */
++LoadedMenu loadMenu(const Game &game, bool safeMode = false);
+ 
+ } // namespace ol::loader
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/loader/include/ol_loader/log.hpp vendor/olbase/base/loader/include/ol_loader/log.hpp
+--- /tmp/leonida-pr8-read/base/loader/include/ol_loader/log.hpp	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/include/ol_loader/log.hpp	2026-12-27 10:33:31
+@@ -40,4 +40,8 @@
+     detail::showNotification(message);
+ }
+ 
++/* Writes the current step (fsync'd) to loader-stage in the menu's data folder, so a host-side helper can see how far
++ * the loader got. Never called from a hook. */
++void stage(const char *name);
++
+ } // namespace ol::loader
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/loader/src/direct_memory.cpp vendor/olbase/base/loader/src/direct_memory.cpp
+--- /tmp/leonida-pr8-read/base/loader/src/direct_memory.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/src/direct_memory.cpp	2026-12-27 23:37:46
+@@ -9,31 +9,49 @@
+ 
+ #include <ps5/kernel.h>
+ 
++#include "rs/rs_loader_guard.hpp"
++
+ namespace ol::loader {
+ 
+ namespace {
+ 
+ using Page = std::array<uint8_t, Process::pageSize>;
+ 
+-/* Where the kernel sees a byte of the process, if the bytes up to the end of its small page are there. */
+-std::optional<uint64_t> placeOf(const Process &process, uint64_t address) {
++/* Validates one DMAP alias for `address`. Same class of checks as the T2 lab (xom/lab/t2_plan.c): the DMAP base and
++ * the alias must be canonical, aligned kernel addresses; the physical address must be non-zero and have the same page
++ * offset as the virtual address; `size` must stay inside the one small page; no sum may wrap. A wrong alias would
++ * fault inside kernel_copyin/kernel_copyout and can panic the console, so anything unexpected is refused. The pure
++ * decision lives in loader/rs/rs_loader_guard.hpp so host tests exercise the same code. */
++bool makePlace(uint64_t address, uint64_t physical, uint64_t length, size_t size, uint64_t *place) {
++    return rs::makeDmapPlace(Process::pageSize, static_cast<uint64_t>(KERNEL_ADDRESS_DMAP_BASE), address, physical,
++                             length, size, place);
++}
++
++/* Where the kernel sees the bytes of `address` up to the end of its small page, if `size` bytes fit in it. */
++std::optional<uint64_t> placeOf(const Process &process, uint64_t address, size_t size) {
+     unsigned long physical = 0;
+     unsigned long length = 0;
+-    const uint64_t rest = Process::pageSize - (address % Process::pageSize);
+-    if (kernel_proc_getpaddr(process.id(), address, &physical, &length) != 0 || length < rest ||
+-        physical % Process::pageSize != address % Process::pageSize) {
++    if (process.id() <= 0 || size == 0 || kernel_proc_getpaddr(process.id(), address, &physical, &length) != 0) {
+         return std::nullopt;
+     }
+-    return KERNEL_ADDRESS_DMAP_BASE + physical;
++    uint64_t place = 0;
++    if (!makePlace(address, static_cast<uint64_t>(physical), static_cast<uint64_t>(length), size, &place)) {
++        return std::nullopt;
++    }
++    return place;
+ }
+ 
+ /* A part of one page. The game may change it between the two looks, so there is more than one try. */
+-bool looksSame(const Process &process, uint64_t address, uint64_t place, size_t size) {
++bool looksSame(const Process &process, uint64_t address, size_t size) {
+     constexpr int32_t mostTries = 4;
++    const std::optional<uint64_t> place = placeOf(process, address, size);
++    if (!place) {
++        return false;
++    }
+     Page direct;
+     Page shown;
+     for (int32_t i = 0; i < mostTries; i++) {
+-        if (kernel_copyout(place, direct.data(), size) != 0 || !process.readBytes(address, {shown.data(), size})) {
++        if (kernel_copyout(*place, direct.data(), size) != 0 || !process.readBytes(address, {shown.data(), size})) {
+             return false;
+         }
+         if (std::equal(direct.begin(), direct.begin() + static_cast<ptrdiff_t>(size), shown.begin())) {
+@@ -44,9 +62,9 @@
+ }
+ 
+ bool writePart(const Process &process, uint64_t address, std::span<const uint8_t> part) {
+-    const std::optional<uint64_t> place = placeOf(process, address);
++    const std::optional<uint64_t> place = placeOf(process, address, part.size());
+     Page readBack;
+-    return place && looksSame(process, address, *place, part.size()) &&
++    return place && looksSame(process, address, part.size()) &&
+            kernel_copyin(part.data(), *place, part.size()) == 0 &&
+            process.readBytes(address, {readBack.data(), part.size()}) &&
+            std::equal(part.begin(), part.end(), readBack.begin());
+@@ -56,10 +74,9 @@
+ 
+ bool isPlaceRight(const Process &process, uint64_t address) {
+     const uint64_t start = address - (address % Process::pageSize);
+-    const std::optional<uint64_t> place = placeOf(process, start);
+     Page page;
+-    return place && looksSame(process, start, *place, page.size()) && process.readBytes(start, page) &&
+-           std::ranges::any_of(page, [](uint8_t byte) { return byte != 0; });
++    return placeOf(process, start, page.size()).has_value() && looksSame(process, start, page.size()) &&
++           process.readBytes(start, page) && std::ranges::any_of(page, [](uint8_t byte) { return byte != 0; });
+ }
+ 
+ bool writeDirectly(const Process &process, uint64_t address, std::span<const uint8_t> bytes) {
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/loader/src/log.cpp vendor/olbase/base/loader/src/log.cpp
+--- /tmp/leonida-pr8-read/base/loader/src/log.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/src/log.cpp	2026-12-27 10:33:31
+@@ -54,3 +54,19 @@
+ }
+ 
+ } // namespace ol::loader::detail
++
++namespace ol::loader {
++
++void stage(const char *name) {
++    mkdir(files::folder, 0777);
++    char path[128];
++    std::snprintf(path, sizeof path, "%s/loader-stage", files::folder);
++    if (FILE *file = std::fopen(path, "wb")) {
++        std::fprintf(file, "%s\n", name);
++        std::fflush(file);
++        fsync(fileno(file));
++        std::fclose(file);
++    }
++}
++
++} // namespace ol::loader
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/loader/src/main.cpp vendor/olbase/base/loader/src/main.cpp
+--- /tmp/leonida-pr8-read/base/loader/src/main.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/src/main.cpp	2026-12-27 13:12:03
+@@ -1,5 +1,6 @@
+ #include <algorithm>
+ #include <cstddef>
++#include <cstdio>
+ #include <string>
+ 
+ #include <dlfcn.h>
+@@ -22,8 +23,11 @@
+ #ifdef OL_WRITE_TEST
+ #include "ol_loader/write_test.hpp"
+ #endif
++#include "core_image.hpp"
+ #include "ol_loader/files.hpp"
+ #include "ol_loader/inject.hpp"
++#include "rs/rs_mod_loader.hpp"
++#include "rs/rs_session.hpp"
+ #include "ol_loader/log.hpp"
+ #include "ol_loader/verify.hpp"
+ #include "ol_loader/wait.hpp"
+@@ -39,6 +43,21 @@
+ 
+ namespace {
+ 
++constexpr const char *kStateDir = "/data/rs/state";
++[[maybe_unused]] constexpr const char *kModsDir = "/data/rs/mods";
++
++/* Identifies this loader's embedded core image; the session marker carries it. */
++[[maybe_unused]] std::string payloadToken() {
++    uint64_t hash = 1469598103934665603ULL;
++    for (size_t i = 0; i < sizeof(ol::image::bytes); i++) {
++        hash ^= ol::image::bytes[i];
++        hash *= 1099511628211ULL;
++    }
++    char text[32];
++    std::snprintf(text, sizeof text, "fnv1a64:%016llx", static_cast<unsigned long long>(hash));
++    return text;
++}
++
+ /* In percent. Only one of the system's libraries has the function, and it may not be there. */
+ std::optional<int32_t> readFanSpeed() {
+     using GetDuty = int32_t(uint16_t *duty, void *details);
+@@ -236,7 +255,12 @@
+  * away with the process that holds it. */
+ bool isOnlyLoader() {
+     const int file = open(files::lock, O_CREAT | O_RDWR, 0666);
+-    return file < 0 || flock(file, LOCK_EX | LOCK_NB) == 0;
++    if (file < 0) {
++        /* The lock file could not be opened: refuse instead of pretending this is the only loader. */
++        log("lock: could not open ", files::lock, "; refusing to run");
++        return false;
++    }
++    return flock(file, LOCK_EX | LOCK_NB) == 0;
+ }
+ 
+ } // namespace
+@@ -474,21 +498,31 @@
+         notify("Already running.");
+         return 0;
+     }
++    stage("check-start");
++    log("state: stale session ", rs::isStaleSession(kStateDir) ? "yes" : "no", " (read only)");
++    {
++        const rs::ModsLoad mods = rs::loadMods(kModsDir, false);
++        log("mods: found ", mods.found, ", loaded ", mods.loaded, ", skipped ", mods.skipped, " (read only)");
++    }
+     log("check 1/5: debugger rights");
+     if (!gainDebuggerRights()) {
+         log("check: FAILED, no debugger rights");
+         notify("Check failed: no debugger rights.");
++        stage("check-failed-rights");
+         return 1;
+     }
++    stage("debugger-rights");
+     log("check: a first look at the game's memory");
+     const Game seen = checkGame().game;
+     diagnose(seen);
+     if (seen.build && seen.base != 0 && !isCodeReadable(seen)) {
+         log("check: the game's code cannot be read, so this goes by its data");
++        stage("identity-verified");
+         const bool isListRight = checkRoutines(seen);
+         notify("Checking the game's data. Go to story mode if you are not there.");
+         const bool isInStory = waitForStoryMode(seen);
+         log("check: DONE BY DATA, list ", isListRight ? "right" : "WRONG", ", story mode ", isInStory ? "found" : "NOT FOUND");
++        stage(isListRight && isInStory ? "check-done" : "check-failed");
+         notify(isListRight && isInStory ? "Data check passed. Nothing was changed." : "Data check failed. Nothing was changed.");
+         return 0;
+     }
+@@ -496,8 +530,10 @@
+     std::optional<Game> game = waitForGame();
+     if (!game) {
+         log("check: FAILED at the game");
++        stage("check-failed");
+         return 1;
+     }
++    stage("identity-verified");
+     log("check 3/5: the clock function");
+     log("check: sceKernelGetProcessTime at ", Hex{game->process.systemFunction("sceKernelGetProcessTime")});
+     log("check 4/5: the code with the natives");
+@@ -505,10 +541,13 @@
+     log("check 5/5: story mode");
+     if (!waitForStoryMode(*game)) {
+         log("check: FAILED, no story mode");
++        stage("check-failed");
+         notify("Check failed: story mode was not found.");
+         return 1;
+     }
++    stage("story-mode");
+     log("check: ALL PASSED, nothing was changed");
++    stage("check-done");
+     notify("Check passed. Nothing was changed.");
+     return 0;
+ }
+@@ -535,28 +574,53 @@
+ 
+ int main() {
+     log(version::menuName, " ", version::menu, " (base ", version::base, ")");
++    const std::string token = payloadToken();
++    const bool hadStale = rs::isStaleSession(kStateDir);
++    log("state: payload ", token, ", stale ", hadStale ? "yes" : "no");
+     if (!isOnlyLoader()) {
+         log("another loader is already running; exiting");
+         notify("Already running.");
+         return 0;
+     }
++    bool safeMode = hadStale;
++    if (hadStale) {
++        log("state: the last session did not end clean; safe mode on");
++    }
++    if (!rs::beginSession(kStateDir, token)) {
++        log("state: the session marker could not be written; safe mode on");
++        safeMode = true;
++    }
+ 
+     std::optional<Game> game = waitForGame();
+     if (!game) {
++        stage("game-not-ready");
++        rs::endSession(kStateDir, token);
+         return 0;
+     }
++    stage("identity-verified");
+     if (!waitForStoryMode(*game)) {
+         log("wait: never reached story mode; nothing was written");
+         notify("Story mode did not start. Send the menu again.");
++        stage("story-mode-timeout");
++        rs::endSession(kStateDir, token);
+         return 0;
+     }
++    stage("story-mode");
+ 
+     settleNatives(*game);
+-    const LoadedMenu menu = loadMenu(*game);
++    const LoadedMenu menu = loadMenu(*game, safeMode);
+     if (menu.result != LoadResult::Loaded) {
++        stage("load-failed");
++        if (menu.result == LoadResult::NotTried) {
++            rs::endSession(kStateDir, token);
++        } else {
++            rs::markSessionFailed(kStateDir, token);
++        }
+         notify(textOf(menu.result));
+         return 1;
+     }
++    stage("loaded");
++    rs::markSessionReady(kStateDir, token);
+ 
+     CoreMailbox mailbox(game->process, menu.shared);
+     StallWatcher watcher(*game);
+@@ -571,6 +635,8 @@
+         usleep(betweenPolls);
+     }
+     log("game exited");
++    rs::endSession(kStateDir, token);
++    stage("done");
+     return 0;
+ }
+ 
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/loader/src/map.cpp vendor/olbase/base/loader/src/map.cpp
+--- /tmp/leonida-pr8-read/base/loader/src/map.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/src/map.cpp	2026-12-27 23:37:46
+@@ -28,6 +28,11 @@
+ #include "ol_version.hpp"
+ #include "ui_images.hpp"
+ 
++#include "rs/rs_loader_guard.hpp"
++#include "rs/rs_mod_loader.hpp"
++#include "rs_api.h"
++#include "rs_mods_block.h"
++
+ namespace ol::loader {
+ 
+ namespace {
+@@ -36,7 +41,7 @@
+  * for the game. */
+ constexpr size_t mostMemory = 0x350000;
+ static_assert(image::memorySize + sizeof(Host) + sizeof(SharedBlock) + sizeof artwork::headerData +
+-                      sizeof artwork::footerData <
++                      sizeof artwork::footerData + RS_MODS_BLOCK_MAX_BYTES <
+                   mostMemory,
+               "the menu needs more memory than the game has: make its arrays or images smaller");
+ 
+@@ -69,9 +74,10 @@
+     size_t shared;
+     size_t header;
+     size_t footer;
++    size_t mods;
+     size_t size;
+ 
+-    static Layout of(const Game &game, size_t settingsSize) {
++    static Layout of(const Game &game, size_t settingsSize, size_t modsSize) {
+         RegionPlan plan(image::memorySize);
+         Layout at = {};
+         at.host = plan.reserve(sizeof(Host));
+@@ -81,6 +87,7 @@
+         at.shared = plan.reserve(sizeof(SharedBlock));
+         at.header = plan.reserve(sizeof artwork::headerData);
+         at.footer = plan.reserve(sizeof artwork::footerData);
++        at.mods = plan.reserve(modsSize);
+         at.size = plan.pages();
+         return at;
+     }
+@@ -106,8 +113,38 @@
+     Slots slots;
+     std::string settings;
+     uint64_t clock;
++    std::vector<uint8_t> mods; /* RsModsBlock image for the region */
++    uint32_t modCount = 0;
++    uint32_t modFlags = 0;
+ };
+ 
++/* Whether a slot address lies on a mapped, readable and non-executable page of the game. The loader writes slots
++ * through the DMAP alias; a slot in code (execute-only on 14.42) or an unmapped address must be refused before any
++ * write. */
++bool isSlotPageOk(const Process &process, uint64_t address, const char *name) {
++    const std::vector<Mapping> mappings = mappingsOf(process.id());
++    std::vector<rs::PageRange> pages;
++    pages.reserve(mappings.size());
++    for (const Mapping &mapping : mappings) {
++        pages.push_back(rs::PageRange{mapping.start, mapping.end, mapping.protection});
++    }
++    const rs::SlotPageCheck check = rs::checkSlotPage(pages, address);
++    switch (check.result) {
++    case rs::SlotPage::Ok:
++        return true;
++    case rs::SlotPage::Zero:
++        log("hooks: the ", name, " slot address is zero");
++        return false;
++    case rs::SlotPage::NotMapped:
++        log("hooks: the ", name, " slot page is not mapped");
++        return false;
++    case rs::SlotPage::NotReadable:
++        log("hooks: the ", name, " slot page protection ", check.protection, " is not readable data");
++        return false;
++    }
++    return false;
++}
++
+ std::optional<Slots> readSlots(const Game &game) {
+     const auto read = [&game](const char *name, AddressId place) {
+         const uint64_t address = game.address(place);
+@@ -116,6 +153,11 @@
+     const Slots slots = {.pad = read("controller", addresses::padSlot),
+                          .render = read("render", addresses::acquireSlot),
+                          .image = read("image", addresses::imageSlot)};
++    if (!isSlotPageOk(game.process, slots.pad.address, "controller") ||
++        !isSlotPageOk(game.process, slots.render.address, "render") ||
++        !isSlotPageOk(game.process, slots.image.address, "image")) {
++        return std::nullopt;
++    }
+     /* An own routine that is left from an earlier start would run the menu twice. */
+     if (slots.render.routine != game.address(addresses::acquireRoutine) ||
+         slots.image.routine != game.address(addresses::imageRoutine)) {
+@@ -196,6 +238,12 @@
+         host->settings = reinterpret_cast<const char *>(region + at.settings);
+         host->settingsLength = plan.settings.size();
+     }
++    if (!plan.mods.empty()) {
++        host->rsMods = reinterpret_cast<const void *>(region + at.mods);
++        host->rsModsSize = plan.mods.size();
++    }
++    host->rsModCount = plan.modCount;
++    host->rsHostFlags = plan.modFlags;
+     return host;
+ }
+ 
+@@ -216,6 +264,9 @@
+     put(bytes, at.version, std::string(game.build->version));
+     put(bytes, at.title, game.title);
+     put(bytes, at.settings, plan.settings);
++    if (!plan.mods.empty()) {
++        std::ranges::copy(plan.mods, bytes.begin() + static_cast<ptrdiff_t>(at.mods));
++    }
+     put(bytes, at.shared, *shared);
+     put(bytes, at.header, artwork::headerData);
+     put(bytes, at.footer, artwork::footerData);
+@@ -226,7 +277,8 @@
+ /* Changes them one by one while the game runs. The controller slot is last, as the menu does nothing without it. */
+ bool setSlots(const Game &game, const std::array<const Slot *, 3> &slots) {
+     return std::ranges::all_of(slots, [&](const Slot *slot) {
+-        const bool isSet = replaceDirectly(game.process, slot->address, slot->routine, slot->trampoline);
++        const bool isPageOk = isSlotPageOk(game.process, slot->address, slot->name);
++        const bool isSet = isPageOk && replaceDirectly(game.process, slot->address, slot->routine, slot->trampoline);
+         if (!isSet) {
+             log("hooks: the ", slot->name, " slot could not be changed");
+         }
+@@ -236,15 +288,14 @@
+ 
+ /* Whether the slot does not lead to `trampoline` any more. */
+ bool resetSlot(const Game &game, const Slot &slot, uint64_t trampoline) {
+-    constexpr int32_t mostTries = 5;
+-    for (int32_t i = 0; i < mostTries; i++) {
+-        const auto now = game.process.read<uint64_t>(slot.address);
+-        if (now && *now != trampoline) {
+-            return true;
+-        }
+-        static_cast<void>(replaceDirectly(game.process, slot.address, trampoline, slot.routine));
++    if (!isSlotPageOk(game.process, slot.address, slot.name)) {
++        return false;
+     }
+-    return game.process.read<uint64_t>(slot.address) == slot.routine;
++    return rs::restoreSlot(trampoline, slot.routine,
++                           [&] { return game.process.read<uint64_t>(slot.address); },
++                           [&](uint64_t before, uint64_t after) {
++                               static_cast<void>(replaceDirectly(game.process, slot.address, before, after));
++                           });
+ }
+ 
+ /* The unused end of the game's data, which holds a small routine for a moment. */
+@@ -285,17 +336,44 @@
+         return true;
+     }
+ 
+-    /* Nothing leads to the routine yet. */
++    /* Nothing leads to the routine yet. The room is looked at once more right before the stub is written. */
+     [[nodiscard]] bool fill(const MachineCode &routine) const {
+-        return routine.size() <= requestPlace && writeDirectly(game_.process, address_, routine) &&
+-               protect(PROT_READ | PROT_WRITE | PROT_EXEC);
++        const bool isFilled = rs::fillRoom(
++            [&] { return routine.size() <= requestPlace; },
++            [&] {
++                if (isEmpty()) {
++                    return true;
++                }
++                log("room: ", Hex{address_}, " is in use again; the stub is not written");
++                return false;
++            },
++            [&] {
++                const bool isWritten = writeDirectly(game_.process, address_, routine);
++                if (isWritten) {
++                    stage("stub-written");
++                }
++                return isWritten;
++            },
++            [&] { return protect(PROT_READ | PROT_WRITE | PROT_EXEC); });
++        if (isFilled) {
++            stage("room-rwx");
++        }
++        return isFilled;
+     }
+ 
+-    /* As it was before. */
++    /* As it was before. If the protection cannot be restored, fail closed: no zeroing and no further kernel call. */
+     [[nodiscard]] bool clear() const {
+         constexpr std::array<uint8_t, size> zeros = {};
+-        const bool isProtected = protect(PROT_READ | PROT_WRITE);
+-        return (isEmpty() || writeDirectly(game_.process, address_, zeros)) && isEmpty() && isProtected;
++        return rs::clearRoom(
++            [&] {
++                if (protect(PROT_READ | PROT_WRITE)) {
++                    return true;
++                }
++                log("room: the protection could not be restored; not zeroing");
++                return false;
++            },
++            [&] { return isEmpty(); },
++            [&] { return writeDirectly(game_.process, address_, zeros); });
+     }
+ 
+     [[nodiscard]] uint64_t address() const { return address_; }
+@@ -376,6 +454,9 @@
+     const MemoryRequest last = room.request().value_or(request); /* it may have come late */
+     memory.isTaken = last.stage >= MemoryRequest::Fills && last.region % pageSize == 0;
+     memory.isRoomClean = isLeft && room.clear();
++    if (memory.isRoomClean) {
++        stage("room-clean");
++    }
+     log("memory: hooked ", isHooked ? "yes" : "NO", ", stage ", last.stage, ", region ", Hex{last.region}, ", protection ", last.protectResult,
+         ", unhooked ", isUnhooked ? "yes" : "NO", ", left ", isLeft ? "yes" : "NO", ", room clean ", memory.isRoomClean ? "yes" : "NO");
+     if (last.stage == MemoryRequest::Done && last.region != 0 && last.region % pageSize == 0 && last.protectResult == 0) {
+@@ -406,13 +487,15 @@
+         !isOwnEntry(id, region, image::writableStart, PROT_READ | PROT_EXEC)) {
+         return "the new code could not be made executable";
+     }
++    stage("region-rx");
+     return nullptr;
+ }
+ 
+ } // namespace
+ 
+-LoadedMenu loadMenu(const Game &game) {
++LoadedMenu loadMenu(const Game &game, bool safeMode) {
+     static_assert(image::trampolines % 16 == 0 && image::writableStart % pageSize == 0 && image::bootHost >= image::writableStart);
++    static_assert(RS_MODS_BLOCK_MAX_BYTES == 0x10000 && RS_MODS_BLOCK_MAX_BYTES <= mostMemory);
+     const uint64_t systemCall = findSystemCall(game);
+     const std::optional<Slots> slots = readSlots(game);
+     if (systemCall == 0 || !doesReturnAfter(game, systemCall) || !slots) {
+@@ -421,8 +504,17 @@
+     }
+     Plan plan = {.at = {}, .slots = *slots, .settings = readFile(files::settings).value_or(""),
+                  .clock = game.process.systemFunction("sceKernelGetProcessTime")};
++    rs::ModsLoad mods = rs::loadMods("/data/rs/mods", safeMode);
++    log("mods: loaded ", mods.loaded, " (skipped ", mods.skipped, ")");
++    for (const std::string &note : mods.notes) {
++        log("mods: ", note);
++    }
++    plan.mods = std::move(mods.block);
++    plan.modCount = mods.loaded;
++    /* Host flags use the RS_HOST_FLAG_* space; block flags use RS_MODS_FLAG_*. */
++    plan.modFlags = (mods.flags & RS_MODS_FLAG_SAFE_MODE) != 0u ? RS_HOST_FLAG_SAFE_MODE : 0u;
+     plan.settings.resize(std::min(plan.settings.size(), size_t{SharedBlock::settingsCapacity}));
+-    plan.at = Layout::of(game, plan.settings.size() + 1);
++    plan.at = Layout::of(game, plan.settings.size() + 1, plan.mods.size());
+     if (plan.clock == 0) {
+         log("map: sceKernelGetProcessTime not found, and without a clock the menu cannot tell a pause");
+         return {.result = LoadResult::NotTried};
+@@ -437,6 +529,7 @@
+     if (!room.find()) {
+         return {.result = LoadResult::NotTried};
+     }
++    stage("room-zero");
+ 
+     const Memory memory = takeMemory(game, room, plan.slots.pad, systemCall, plan.at.size);
+     if (memory.region == 0 || !memory.isRoomClean) {
+@@ -446,12 +539,14 @@
+     if (!problem) {
+         log("hooks: about to change the slots");
+         problem = setSlots(game, all) ? nullptr : "the hooks could not be placed";
++        if (!problem) {
++            stage("slots-installed");
++        }
+     }
+     if (problem) {
+-        bool isReset = true;
+-        for (const Slot *slot : all) {
+-            isReset = (slot->trampoline == 0 || resetSlot(game, *slot, slot->trampoline)) && isReset;
+-        }
++        const bool isReset = rs::rollbackSlots(all, [&](const Slot &slot) {
++            return resetSlot(game, slot, slot.trampoline);
++        });
+         log("map: ", problem, ". Hooks gone ", isReset ? "yes" : "NO", "; its memory stays until the game ends");
+         return {.result = LoadResult::LeftOver};
+     }
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/loader/src/process.cpp vendor/olbase/base/loader/src/process.cpp
+--- /tmp/leonida-pr8-read/base/loader/src/process.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/src/process.cpp	2026-12-27 10:33:31
+@@ -169,12 +169,22 @@
+ bool gainDebuggerRights() {
+     constexpr uint64_t debugger = 0x4800000000010003;
+     const pid_t self = getpid();
++    if (self <= 0) {
++        return false;
++    }
+     if (kernel_get_ucred_authid(self) == debugger) {
+         return true;
+     }
+     uint8_t everything[16];
+     std::ranges::fill(everything, 0xff);
+-    return kernel_set_ucred_authid(self, debugger) == 0 && kernel_set_ucred_caps(self, everything) == 0;
++    if (kernel_set_ucred_authid(self, debugger) != 0) {
++        return false;
++    }
++    if (kernel_set_ucred_caps(self, everything) != 0) {
++        return false;
++    }
++    /* Read back: the callers abort when this is false, so the check must not pass on a wrong state. */
++    return kernel_get_ucred_authid(self) == debugger;
+ }
+ 
+ std::optional<RunningTitle> findRunningTitle(const char *const *titleIds) {
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/tests/core/test_nav.cpp vendor/olbase/base/tests/core/test_nav.cpp
+--- /tmp/leonida-pr8-read/base/tests/core/test_nav.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/tests/core/test_nav.cpp	2026-12-27 13:02:20
+@@ -242,8 +242,8 @@
+ TEST(theComboClosesWithoutSideEffects) {
+     Menu menu(rootPage);
+     menu.tap(buttons::padDown);
+-    menu.step(buttons::r3, buttons::r3);
+-    CHECK(menu.step(test::openCombo, buttons::padRight).closed);
++    menu.step(buttons::l1, buttons::l1);
++    CHECK(menu.step(test::openCombo | buttons::padRight, buttons::r3 | buttons::padRight).closed);
+     CHECK_EQUAL(number, 0);
+     CHECK_EQUAL(changes, 0);
+ }
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/tests/core/test_quick_wheel.cpp vendor/olbase/base/tests/core/test_quick_wheel.cpp
+--- /tmp/leonida-pr8-read/base/tests/core/test_quick_wheel.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/tests/core/test_quick_wheel.cpp	2026-12-27 13:08:00
+@@ -262,14 +262,17 @@
+ 
+ TEST(whatElseUsesTheButtonsGoesFirst) {
+     {
+-        const Wheel wheel("quick_wheel_button=3\n"); /* what opens the menu */
++        /* R3 + D-pad Right does not clash with the RetailStack menu combo (L1 + R3). */
++        const Wheel wheel("quick_wheel_button=3\n");
+         test::openMenu();
+         CHECK(test::choose("Inner"));
+         test::press(buttons::triangle);
+-        CHECK(says("do something else"));
++        CHECK(says("is on the quick wheel"));
+         test::press(test::openCombo);
+-        test::press(test::openCombo);
+-        CHECK(isMenuOpen());
++        CHECK(!isMenuOpen());
++        test::frame(buttons::r3);
++        test::frame(buttons::r3 | buttons::padRight);
++        CHECK(isQuickWheelOpen());
+     }
+     const Wheel wheel;
+     Wheel::add("Flag");
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/tests/core/test_search.cpp vendor/olbase/base/tests/core/test_search.cpp
+--- /tmp/leonida-pr8-read/base/tests/core/test_search.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/tests/core/test_search.cpp	2026-12-27 13:02:20
+@@ -115,7 +115,7 @@
+     CHECK_EQUAL(Keyboard::opened, 0);
+ 
+     test::frame(buttons::r3);
+-    test::frame(buttons::r3 | buttons::padRight); /* closes the menu */
++    test::frame(buttons::r3 | buttons::l1); /* closes the menu */
+     test::frame();
+     CHECK(!isMenuOpen());
+     CHECK_EQUAL(Keyboard::opened, 0);
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/tests/loader/test_verify.cpp vendor/olbase/base/tests/loader/test_verify.cpp
+--- /tmp/leonida-pr8-read/base/tests/loader/test_verify.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/tests/loader/test_verify.cpp	2026-12-27 16:37:03
+@@ -75,6 +75,20 @@
+     CHECK(!isReachable(0x100000000, 0));
+ }
+ 
++TEST(knowsTheConsolePadSlotIsLoaded) {
++    /* The 2026-12-27 check-only run: base 0x48d20000, padSlot at base + 0xa346878, padStub at
++     * 0x51be7380, and the slot held 0x801c871a0 (inputs/loader-check-2026-12-27/loader.log).
++     * checkData() needs isImportLoaded() and !isInImage() for the full path to reach Ready. */
++    constexpr uint64_t base = 0x48d20000;
++    constexpr uint64_t stub = 0x51be7380;
++    constexpr uint64_t slotValue = 0x801c871a0;
++    CHECK(isImportLoaded(slotValue, base, stub));
++    CHECK(!isInImage(base, slotValue));
++    CHECK(isInImage(base, base + 0xa346878));
++    CHECK(!isImportLoaded(stub + 6, base, stub));        /* still points at the stub */
++    CHECK(!isImportLoaded(stub + 6 - base, base, stub)); /* not relocated yet */
++}
++
+ TEST(keepsOnlyWholeSaves) {
+     const SettingsCopy good = {
+         .sequence = 2, .text = "speed=4\n", .sequenceAfter = 2, .magic = SharedBlock::expectedMagic};
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/tests/support/game.cpp vendor/olbase/base/tests/support/game.cpp
+--- /tmp/leonida-pr8-read/base/tests/support/game.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/tests/support/game.cpp	2026-12-27 13:10:12
+@@ -5,6 +5,7 @@
+ 
+ #include "core/play.hpp"
+ #include "core/view.hpp"
++#include "ol/feature.hpp"
+ #include "ol/game.hpp"
+ 
+ #include <cstring>
+@@ -181,6 +182,32 @@
+     press(openCombo);
+ }
+ 
++namespace {
++
++/* Whether the menu is open and shows the page with this title. */
++bool isAtTitle(const char *title) {
++    static View view;
++    return copyView(view) && view.menuOpen && std::strcmp(view.title, title) == 0;
++}
++
++bool isMenuShown() {
++    static View view;
++    return copyView(view) && view.menuOpen;
++}
++
++/* Presses Circle until the first page shows. Never presses Circle on the first page. */
++void backToFirstPage() {
++    for (int32_t i = 0; i < 16 && isMenuShown() && !isAtTitle(menuDefinition.firstPage.title); i++) {
++        press(buttons::circle);
++    }
++}
++
++} // namespace
++
++bool atFirstPage() {
++    return isAtTitle(menuDefinition.firstPage.title);
++}
++
+ bool select(const char *label) {
+     constexpr int32_t mostRowsOnAPage = 500;
+     for (int32_t i = 0; i < mostRowsOnAPage; i++) {
+@@ -192,12 +219,46 @@
+     return false;
+ }
+ 
++/* Chooses a row on the current page. When the row is not there, goes back to the first page and
++ * looks in the RetailStack tabs (Trainer, Settings), so the upstream tests keep working after
++ * the upstream pages moved under those tabs. */
+ bool choose(const char *label) {
+-    if (!select(label)) {
++    if (!isMenuShown()) {
+         return false;
+     }
+-    press(buttons::cross);
+-    return true;
++    if (select(label)) {
++        press(buttons::cross);
++        return true;
++    }
++    backToFirstPage();
++    if (!atFirstPage()) {
++        return false;
++    }
++    if (select(label)) {
++        press(buttons::cross);
++        return true;
++    }
++    const char *wanted = label;
++    if (std::strcmp(label, "Misc Menu") == 0) {
++        wanted = "Misc"; /* row label under Trainer; the page title stays "Misc Menu" */
++    } else if (std::strcmp(label, "Settings Menu") == 0) {
++        wanted = "Settings"; /* row under the Settings tab; the page title stays "Settings Menu" */
++    }
++    for (const char *tab : {"Trainer", "Settings"}) {
++        if (!select(tab)) {
++            continue;
++        }
++        press(buttons::cross);
++        if (select(wanted)) {
++            press(buttons::cross);
++            return true;
++        }
++        press(buttons::circle);
++        if (!atFirstPage()) {
++            return false;
++        }
++    }
++    return false;
+ }
+ 
+ bool shows(const char *text) {
+diff -ruN -x HARDENING.diff -x LOCAL.diff -x README.md /tmp/leonida-pr8-read/base/tests/support/game.hpp vendor/olbase/base/tests/support/game.hpp
+--- /tmp/leonida-pr8-read/base/tests/support/game.hpp	2026-12-26 10:18:16
++++ vendor/olbase/base/tests/support/game.hpp	2026-12-27 13:10:12
+@@ -38,15 +38,19 @@
+ /* Presses and lets go, which takes two frames. */
+ void press(uint32_t buttons);
+ 
+-/* The buttons that open and close the menu at first. */
+-inline constexpr uint32_t openCombo = buttons::r3 | buttons::padRight;
++/* The buttons that open and close the menu at first (RetailStack default: L1 + R3). */
++inline constexpr uint32_t openCombo = buttons::l1 | buttons::r3;
+ void openMenu();
+ 
+ /* Moves to the row with this label. Returns false when the page has none. */
+ bool select(const char *label);
+ 
+-/* Moves to the row and presses Cross. */
++/* Moves to the row and presses Cross. When the row is not on the page, goes back to the first
++ * page and looks in the RetailStack tabs (Trainer, Settings). */
+ bool choose(const char *label);
++
++/* Whether the first page of the menu is on screen. */
++bool atFirstPage();
+ 
+ /* Whether the last frame had this text. */
+ bool shows(const char *text);
+diff -ruN /tmp/leonida-pr8-read/menu/VERSION vendor/olbase/menu/VERSION
+--- /tmp/leonida-pr8-read/menu/VERSION	2026-12-26 10:18:16
++++ vendor/olbase/menu/VERSION	2026-12-27 10:49:56
+@@ -1 +1 @@
+-1.14.0
++0.1.0-rs
+diff -ruN /tmp/leonida-pr8-read/menu/config.mk vendor/olbase/menu/config.mk
+--- /tmp/leonida-pr8-read/menu/config.mk	2026-12-26 10:18:16
++++ vendor/olbase/menu/config.mk	2026-12-27 10:49:56
+@@ -1,6 +1,6 @@
+ # The name shown in the game and on the About page.
+-MENU_NAME := LeonidaPro
++MENU_NAME := RetailStack
+ 
+ # Names the payload (build/<id>.elf) and the folder on the console for settings and logs
+ # (/data/<id>). Lowercase letters, digits, - and _ only.
+-MENU_ID := leonidapro
++MENU_ID := rs
+diff -ruN /tmp/leonida-pr8-read/menu/tests/test_camera.cpp vendor/olbase/menu/tests/test_camera.cpp
+--- /tmp/leonida-pr8-read/menu/tests/test_camera.cpp	2026-12-26 10:18:16
++++ vendor/olbase/menu/tests/test_camera.cpp	2026-12-27 13:09:03
+@@ -214,6 +214,7 @@
+     test::press(buttons::circle);
+     test::press(buttons::circle);
+     test::press(buttons::circle);
++    test::press(buttons::circle); /* the page is under Trainer: one more back closes the menu at the root */
+     test::openMenu();
+     CHECK(test::choose("Turn everything off"));
+     test::frame();
+diff -ruN /tmp/leonida-pr8-read/menu/tests/test_overlay.cpp vendor/olbase/menu/tests/test_overlay.cpp
+--- /tmp/leonida-pr8-read/menu/tests/test_overlay.cpp	2026-12-26 10:18:16
++++ vendor/olbase/menu/tests/test_overlay.cpp	2026-12-27 13:02:21
+@@ -45,7 +45,7 @@
+     CHECK(test::shows("#FF4B4B\">10</font>"));
+ 
+     test::openMenu();
+-    CHECK(test::shows("Main Menu"));
++    CHECK(test::shows("RetailStack"));
+     CHECK(test::shows("  FPS  "));
+ }
+ 
+diff -ruN /tmp/leonida-pr8-read/menu/tests/test_pages.cpp vendor/olbase/menu/tests/test_pages.cpp
+--- /tmp/leonida-pr8-read/menu/tests/test_pages.cpp	2026-12-26 10:18:16
++++ vendor/olbase/menu/tests/test_pages.cpp	2026-12-27 13:10:12
+@@ -67,7 +67,7 @@
+             }
+             test::openMenu();
+             CHECK(test::choose(page));
+-            CHECK(!test::shows(">Main Menu<"));
++            CHECK(!test::atFirstPage());
+             for (int32_t i = 0; i < 45; i++) {
+                 test::press(buttons::padDown);
+             }
+diff -ruN /tmp/leonida-pr8-read/menu/tests/test_rs_menu.cpp vendor/olbase/menu/tests/test_rs_menu.cpp
+--- /tmp/leonida-pr8-read/menu/tests/test_rs_menu.cpp	1969-12-31 16:00:00
++++ vendor/olbase/menu/tests/test_rs_menu.cpp	2026-12-27 16:35:33
+@@ -0,0 +1,42 @@
++#include "check.hpp"
++#include "game.hpp"
++
++#include "rs_api.h"
++#include "rs_mods_block.h"
++
++using namespace ol;
++
++/* The loader turns the block's RS_MODS_FLAG_SAFE_MODE into Host::rsHostFlags = RS_HOST_FLAG_SAFE_MODE
++ * (base/loader/src/map.cpp). The menu must read that host flag, not the block flag. */
++TEST(rsModsPageShowsSafeModeFromHostFlag) {
++    test::start();
++    test::game.host.rsHostFlags = RS_HOST_FLAG_SAFE_MODE;
++    test::game.host.rsModCount = 0;
++    test::openMenu();
++    CHECK(test::choose("Mods"));
++    CHECK(test::shows(">Loaded<"));
++    CHECK(test::shows("safe mode - mods off"));
++    CHECK(test::shows(">Safe mode<"));
++    CHECK(test::shows(">on<"));
++    CHECK(!test::shows(">off<"));
++    CHECK(!test::shows(">0 mods<"));
++
++    /* Without safe mode, the page shows the host's mod count. */
++    test::game.host.rsHostFlags = 0;
++    test::game.host.rsModCount = 2;
++    test::frame();
++    CHECK(test::shows(">2 mods<"));
++    CHECK(test::shows(">off<"));
++    CHECK(!test::shows(">on<"));
++    CHECK(!test::shows("safe mode - mods off"));
++}
++
++TEST(rsStatusPageShowsSafeModeFromHostFlag) {
++    test::start();
++    test::game.host.rsHostFlags = RS_HOST_FLAG_SAFE_MODE;
++    test::game.host.rsModCount = 0;
++    test::openMenu();
++    CHECK(test::choose("Status / Logs"));
++    CHECK(test::shows("safe mode - mods off"));
++    CHECK(test::shows(">on<"));
++}

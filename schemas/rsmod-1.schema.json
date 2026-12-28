@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://retailstack.invalid/schemas/rsmod-1.schema.json",
+  "title": "RetailStack rsmod manifest (rs-mod/1)",
+  "description": "Frozen manifest schema for .rsmod packs (manifest.json inside the pack). Limits live in schemas/limits.json; cross-field rules live in docs/contracts/FORMATS.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format", "id", "name", "version", "author", "api_major", "api_minor",
+    "kind", "capabilities", "entry", "files", "bytecode_version"
+  ],
+  "properties": {
+    "format": { "const": "rs-mod/1" },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_.-]{1,31}$" },
+    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)([-+][0-9A-Za-z.-]+)?$",
+      "maxLength": 32
+    },
+    "author": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "api_major": { "const": 1 },
+    "api_minor": { "const": 0 },
+    "kind": { "enum": ["luau", "builtin"] },
+    "capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 9,
+      "items": {
+        "enum": ["player", "vehicle", "world", "movement", "ui", "config", "events", "assets", "hooks"]
+      }
+    },
+    "entry": {
+      "type": "string",
+      "pattern": "^scripts/[A-Za-z0-9][A-Za-z0-9_.-]*\\.luac$",
+      "maxLength": 120
+    },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/file" }
+    },
+    "bytecode_version": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+    "config_schema": {
+      "type": "array",
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/config_key" }
+    },
+    "icon": { "const": "icon.png" },
+    "docs": { "const": "README.md" },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alg", "file"],
+      "properties": {
+        "alg": { "const": "ed25519" },
+        "file": { "const": "manifest.sig" }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256", "size"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^(scripts/[A-Za-z0-9][A-Za-z0-9_.-]*\\.luac|config\\.json|icon\\.png|README\\.md)$",
+          "maxLength": 120
+        },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "size": { "type": "integer", "minimum": 0, "maximum": 262144 }
+      }
+    },
+    "config_key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "type"],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+        },
+        "type": { "enum": ["bool", "int", "float", "string", "choice"] },
+        "default": {},
+        "min": { "type": "number" },
+        "max": { "type": "number" },
+        "step": { "type": "number", "exclusiveMinimum": 0 },
+        "choices": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 16,
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+        },
+        "max_len": { "type": "integer", "minimum": 1, "maximum": 256 }
+      }
+    }
+  }
+}

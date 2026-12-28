@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "rs-capabilities-v2.schema.json",
+  "title": "rs-capabilities-v2 manifest",
+  "description": "Input manifest for the host-side rs-capabilities-v2 validator. Readiness is computed only by the host validator; hand-set ready/calibrated/verified/gates flags are forbidden.",
+  "type": "object",
+  "required": ["schema", "id", "match", "artifacts", "fields"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "rs-capabilities-v2" },
+    "id": {
+      "type": "string",
+      "pattern": "^(14\\.42-r231233|14\\.40-r231030)$"
+    },
+    "match": {
+      "type": "object",
+      "required": [
+        "firmware",
+        "fw_hex",
+        "ua_exact",
+        "kernel_build",
+        "kernel_build_offset",
+        "browser_can_read_build",
+        "build_check_stage"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "firmware": { "enum": ["14.42", "14.40"] },
+        "fw_hex": { "enum": ["0x14420001", "0x14400005"] },
+        "ua_exact": { "enum": ["PlayStation 5/14.42", "PlayStation 5/14.40"] },
+        "kernel_build": {
+          "enum": [
+            "r231233/releases/14.42 Dec 10 2026 11:49:12",
+            "r231030/releases/14.40 Nov 25 2026 02:17:23"
+          ]
+        },
+        "kernel_build_offset": { "const": "0xdd4380" },
+        "browser_can_read_build": { "const": false },
+        "build_check_stage": { "const": "kernel_r4.k2" }
+      }
+    },
+    "artifacts": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": ["path", "bytes", "sha256", "provenance"],
+        "additionalProperties": false,
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "bytes": { "type": "integer", "minimum": 1 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "provenance": {
+            "enum": ["own_dump", "own_console_log", "own_source", "reference_only", "upstream_pin"]
+          }
+        }
+      }
+    },
+    "fields": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": ["kind", "provenance", "evidence"],
+        "additionalProperties": true,
+        "properties": {
+          "kind": { "type": "string", "minLength": 1 },
+          "offset": { "type": ["string", "integer"] },
+          "value": {},
+          "expected": {},
+          "required_by": { "$ref": "#/$defs/required_by" },
+          "record_by": { "$ref": "#/$defs/record_by" },
+          "provenance": {
+            "enum": ["own_dump", "own_console_log", "own_source", "reference_only"]
+          },
+          "status": { "type": "string" },
+          "level": { "enum": ["L0", "L1", "L2", "L3", "L4", 0, 1, 2, 3, 4] },
+          "evidence": {
+            "type": "object",
+            "required": ["artifact"],
+            "additionalProperties": true,
+            "properties": {
+              "artifact": { "type": "string", "minLength": 1 },
+              "level": { "enum": ["L0", "L1", "L2", "L3", "L4", 0, 1, 2, 3, 4] }
+            }
+          }
+        }
+      }
+    },
+    "t2_reference": {
+      "type": "object",
+      "required": ["role", "required_by", "gate", "passed", "unrun"],
+      "additionalProperties": false,
+      "properties": {
+        "role": { "const": "optional_reference_only" },
+        "required_by": { "type": "array", "maxItems": 0 },
+        "gate": { "enum": ["GO", "NO-GO"] },
+        "passed": { "$ref": "#/$defs/t2_stage_list" },
+        "unrun": { "$ref": "#/$defs/t2_stage_list" }
+      }
+    },
+    "computed": {
+      "type": "object",
+      "description": "Placeholder only. The host validator replaces this object and rejects any hand-set ready flag."
+    },
+    "notes": { "type": "string" }
+  },
+  "$defs": {
+    "required_by": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "entry",
+          "arw",
+          "r3",
+          "gpu_abi",
+          "kernel_r4.k1a",
+          "kernel_r4.k2",
+          "kernel_r4.k1b",
+          "kernel_r5.own_page",
+          "kernel_r5.k4",
+          "kernel_r5.k4b",
+          "loader",
+          "delivery"
+        ]
+      }
+    },
+    "record_by": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "entry",
+          "arw",
+          "r3",
+          "gpu_abi",
+          "kernel_r4.k1a",
+          "kernel_r4.k2",
+          "kernel_r4.k1b",
+          "kernel_r5.own_page",
+          "kernel_r5.k4",
+          "kernel_r5.k4b",
+          "loader",
+          "delivery"
+        ]
+      }
+    },
+    "t2_stage_list": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["copyin", "mmap", "dmap", "mprotect", "stub", "flow"] }
+    }
+  }
+}

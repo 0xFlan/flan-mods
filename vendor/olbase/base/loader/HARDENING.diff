@@ -1,0 +1,438 @@
+diff -ruN /tmp/leonida-pr8-read/base/loader/Makefile vendor/olbase/base/loader/Makefile
+--- /tmp/leonida-pr8-read/base/loader/Makefile	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/Makefile	2026-12-27 10:20:14
+@@ -22,6 +22,9 @@
+ CXXFLAGS += -g
+ endif
+ 
++# RetailStack local patch: no random GNU build-id, so the ELF hash is reproducible.
++LINKFLAGS += -Wl,--build-id=none
++
+ # Only looks at the game: everything that writes to it is off.
+ ifeq ($(CHECK_ONLY),1)
+ CXXFLAGS += -DOL_CHECK_ONLY
+diff -ruN /tmp/leonida-pr8-read/base/loader/include/ol_loader/log.hpp vendor/olbase/base/loader/include/ol_loader/log.hpp
+--- /tmp/leonida-pr8-read/base/loader/include/ol_loader/log.hpp	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/include/ol_loader/log.hpp	2026-12-27 10:33:31
+@@ -40,4 +40,8 @@
+     detail::showNotification(message);
+ }
+ 
++/* Writes the current step (fsync'd) to loader-stage in the menu's data folder, so a host-side helper can see how far
++ * the loader got. Never called from a hook. */
++void stage(const char *name);
++
+ } // namespace ol::loader
+diff -ruN /tmp/leonida-pr8-read/base/loader/src/direct_memory.cpp vendor/olbase/base/loader/src/direct_memory.cpp
+--- /tmp/leonida-pr8-read/base/loader/src/direct_memory.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/src/direct_memory.cpp	2026-12-27 10:33:31
+@@ -15,25 +15,74 @@
+ 
+ using Page = std::array<uint8_t, Process::pageSize>;
+ 
+-/* Where the kernel sees a byte of the process, if the bytes up to the end of its small page are there. */
+-std::optional<uint64_t> placeOf(const Process &process, uint64_t address) {
++/* Lower bound of canonical kernel space (4-level x86-64). */
++constexpr uint64_t kernelAddressMin = 0xffff800000000000ULL;
++/* Lowest user address that may be looked up. */
++constexpr uint64_t lowestUserAddress = 0x10000;
++
++/* Validates one DMAP alias for `address`. Same class of checks as the T2 lab (xom/lab/t2_plan.c): the DMAP base and
++ * the alias must be canonical, aligned kernel addresses; the physical address must be non-zero and have the same page
++ * offset as the virtual address; `size` must stay inside the one small page; no sum may wrap. A wrong alias would
++ * fault inside kernel_copyin/kernel_copyout and can panic the console, so anything unexpected is refused. */
++bool makePlace(uint64_t address, uint64_t physical, uint64_t length, size_t size, uint64_t *place) {
++    const uint64_t page = Process::pageSize;
++    if (place == nullptr || size == 0 || address < lowestUserAddress) {
++        return false;
++    }
++    const uint64_t offset = address % page;
++    const uint64_t rest = page - offset;
++    if (size > rest || address > UINT64_MAX - rest) {
++        return false;
++    }
++    if (physical == 0 || (physical % page) != offset || length < rest) {
++        return false;
++    }
++    if (physical > UINT64_MAX - rest) {
++        return false;
++    }
++    const uint64_t base = static_cast<uint64_t>(KERNEL_ADDRESS_DMAP_BASE);
++    if (base < kernelAddressMin || (base % page) != 0) {
++        return false;
++    }
++    if (physical > UINT64_MAX - base) {
++        return false;
++    }
++    const uint64_t alias = base + physical;
++    if (alias < kernelAddressMin || (alias % page) != offset) {
++        return false;
++    }
++    if (alias > UINT64_MAX - rest) {
++        return false;
++    }
++    *place = alias;
++    return true;
++}
++
++/* Where the kernel sees the bytes of `address` up to the end of its small page, if `size` bytes fit in it. */
++std::optional<uint64_t> placeOf(const Process &process, uint64_t address, size_t size) {
+     unsigned long physical = 0;
+     unsigned long length = 0;
+-    const uint64_t rest = Process::pageSize - (address % Process::pageSize);
+-    if (kernel_proc_getpaddr(process.id(), address, &physical, &length) != 0 || length < rest ||
+-        physical % Process::pageSize != address % Process::pageSize) {
++    if (process.id() <= 0 || size == 0 || kernel_proc_getpaddr(process.id(), address, &physical, &length) != 0) {
+         return std::nullopt;
+     }
+-    return KERNEL_ADDRESS_DMAP_BASE + physical;
++    uint64_t place = 0;
++    if (!makePlace(address, static_cast<uint64_t>(physical), static_cast<uint64_t>(length), size, &place)) {
++        return std::nullopt;
++    }
++    return place;
+ }
+ 
+ /* A part of one page. The game may change it between the two looks, so there is more than one try. */
+-bool looksSame(const Process &process, uint64_t address, uint64_t place, size_t size) {
++bool looksSame(const Process &process, uint64_t address, size_t size) {
+     constexpr int32_t mostTries = 4;
++    const std::optional<uint64_t> place = placeOf(process, address, size);
++    if (!place) {
++        return false;
++    }
+     Page direct;
+     Page shown;
+     for (int32_t i = 0; i < mostTries; i++) {
+-        if (kernel_copyout(place, direct.data(), size) != 0 || !process.readBytes(address, {shown.data(), size})) {
++        if (kernel_copyout(*place, direct.data(), size) != 0 || !process.readBytes(address, {shown.data(), size})) {
+             return false;
+         }
+         if (std::equal(direct.begin(), direct.begin() + static_cast<ptrdiff_t>(size), shown.begin())) {
+@@ -44,9 +93,9 @@
+ }
+ 
+ bool writePart(const Process &process, uint64_t address, std::span<const uint8_t> part) {
+-    const std::optional<uint64_t> place = placeOf(process, address);
++    const std::optional<uint64_t> place = placeOf(process, address, part.size());
+     Page readBack;
+-    return place && looksSame(process, address, *place, part.size()) &&
++    return place && looksSame(process, address, part.size()) &&
+            kernel_copyin(part.data(), *place, part.size()) == 0 &&
+            process.readBytes(address, {readBack.data(), part.size()}) &&
+            std::equal(part.begin(), part.end(), readBack.begin());
+@@ -56,10 +105,9 @@
+ 
+ bool isPlaceRight(const Process &process, uint64_t address) {
+     const uint64_t start = address - (address % Process::pageSize);
+-    const std::optional<uint64_t> place = placeOf(process, start);
+     Page page;
+-    return place && looksSame(process, start, *place, page.size()) && process.readBytes(start, page) &&
+-           std::ranges::any_of(page, [](uint8_t byte) { return byte != 0; });
++    return placeOf(process, start, page.size()).has_value() && looksSame(process, start, page.size()) &&
++           process.readBytes(start, page) && std::ranges::any_of(page, [](uint8_t byte) { return byte != 0; });
+ }
+ 
+ bool writeDirectly(const Process &process, uint64_t address, std::span<const uint8_t> bytes) {
+diff -ruN /tmp/leonida-pr8-read/base/loader/src/log.cpp vendor/olbase/base/loader/src/log.cpp
+--- /tmp/leonida-pr8-read/base/loader/src/log.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/src/log.cpp	2026-12-27 10:33:31
+@@ -54,3 +54,19 @@
+ }
+ 
+ } // namespace ol::loader::detail
++
++namespace ol::loader {
++
++void stage(const char *name) {
++    mkdir(files::folder, 0777);
++    char path[128];
++    std::snprintf(path, sizeof path, "%s/loader-stage", files::folder);
++    if (FILE *file = std::fopen(path, "wb")) {
++        std::fprintf(file, "%s\n", name);
++        std::fflush(file);
++        fsync(fileno(file));
++        std::fclose(file);
++    }
++}
++
++} // namespace ol::loader
+diff -ruN /tmp/leonida-pr8-read/base/loader/src/main.cpp vendor/olbase/base/loader/src/main.cpp
+--- /tmp/leonida-pr8-read/base/loader/src/main.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/src/main.cpp	2026-12-27 10:34:11
+@@ -236,7 +236,12 @@
+  * away with the process that holds it. */
+ bool isOnlyLoader() {
+     const int file = open(files::lock, O_CREAT | O_RDWR, 0666);
+-    return file < 0 || flock(file, LOCK_EX | LOCK_NB) == 0;
++    if (file < 0) {
++        /* The lock file could not be opened: refuse instead of pretending this is the only loader. */
++        log("lock: could not open ", files::lock, "; refusing to run");
++        return false;
++    }
++    return flock(file, LOCK_EX | LOCK_NB) == 0;
+ }
+ 
+ } // namespace
+@@ -474,21 +479,26 @@
+         notify("Already running.");
+         return 0;
+     }
++    stage("check-start");
+     log("check 1/5: debugger rights");
+     if (!gainDebuggerRights()) {
+         log("check: FAILED, no debugger rights");
+         notify("Check failed: no debugger rights.");
++        stage("check-failed-rights");
+         return 1;
+     }
++    stage("debugger-rights");
+     log("check: a first look at the game's memory");
+     const Game seen = checkGame().game;
+     diagnose(seen);
+     if (seen.build && seen.base != 0 && !isCodeReadable(seen)) {
+         log("check: the game's code cannot be read, so this goes by its data");
++        stage("identity-verified");
+         const bool isListRight = checkRoutines(seen);
+         notify("Checking the game's data. Go to story mode if you are not there.");
+         const bool isInStory = waitForStoryMode(seen);
+         log("check: DONE BY DATA, list ", isListRight ? "right" : "WRONG", ", story mode ", isInStory ? "found" : "NOT FOUND");
++        stage(isListRight && isInStory ? "check-done" : "check-failed");
+         notify(isListRight && isInStory ? "Data check passed. Nothing was changed." : "Data check failed. Nothing was changed.");
+         return 0;
+     }
+@@ -496,8 +506,10 @@
+     std::optional<Game> game = waitForGame();
+     if (!game) {
+         log("check: FAILED at the game");
++        stage("check-failed");
+         return 1;
+     }
++    stage("identity-verified");
+     log("check 3/5: the clock function");
+     log("check: sceKernelGetProcessTime at ", Hex{game->process.systemFunction("sceKernelGetProcessTime")});
+     log("check 4/5: the code with the natives");
+@@ -505,10 +517,13 @@
+     log("check 5/5: story mode");
+     if (!waitForStoryMode(*game)) {
+         log("check: FAILED, no story mode");
++        stage("check-failed");
+         notify("Check failed: story mode was not found.");
+         return 1;
+     }
++    stage("story-mode");
+     log("check: ALL PASSED, nothing was changed");
++    stage("check-done");
+     notify("Check passed. Nothing was changed.");
+     return 0;
+ }
+@@ -543,20 +558,26 @@
+ 
+     std::optional<Game> game = waitForGame();
+     if (!game) {
++        stage("game-not-ready");
+         return 0;
+     }
++    stage("identity-verified");
+     if (!waitForStoryMode(*game)) {
+         log("wait: never reached story mode; nothing was written");
+         notify("Story mode did not start. Send the menu again.");
++        stage("story-mode-timeout");
+         return 0;
+     }
++    stage("story-mode");
+ 
+     settleNatives(*game);
+     const LoadedMenu menu = loadMenu(*game);
+     if (menu.result != LoadResult::Loaded) {
++        stage("load-failed");
+         notify(textOf(menu.result));
+         return 1;
+     }
++    stage("loaded");
+ 
+     CoreMailbox mailbox(game->process, menu.shared);
+     StallWatcher watcher(*game);
+@@ -571,6 +592,7 @@
+         usleep(betweenPolls);
+     }
+     log("game exited");
++    stage("done");
+     return 0;
+ }
+ 
+diff -ruN /tmp/leonida-pr8-read/base/loader/src/map.cpp vendor/olbase/base/loader/src/map.cpp
+--- /tmp/leonida-pr8-read/base/loader/src/map.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/src/map.cpp	2026-12-27 10:34:11
+@@ -108,6 +108,29 @@
+     uint64_t clock;
+ };
+ 
++/* Whether a slot address lies on a mapped, readable and non-executable page of the game. The loader writes slots
++ * through the DMAP alias; a slot in code (execute-only on 14.42) or an unmapped address must be refused before any
++ * write. */
++bool isSlotPageOk(const Process &process, uint64_t address, const char *name) {
++    if (address == 0) {
++        log("hooks: the ", name, " slot address is zero");
++        return false;
++    }
++    const std::vector<Mapping> mappings = mappingsOf(process.id());
++    const auto found = std::ranges::find_if(mappings, [address](const Mapping &mapping) {
++        return address >= mapping.start && address < mapping.end;
++    });
++    if (found == mappings.end()) {
++        log("hooks: the ", name, " slot page is not mapped");
++        return false;
++    }
++    if ((found->protection & PROT_READ) == 0 || (found->protection & PROT_EXEC) != 0) {
++        log("hooks: the ", name, " slot page protection ", found->protection, " is not readable data");
++        return false;
++    }
++    return true;
++}
++
+ std::optional<Slots> readSlots(const Game &game) {
+     const auto read = [&game](const char *name, AddressId place) {
+         const uint64_t address = game.address(place);
+@@ -116,6 +139,11 @@
+     const Slots slots = {.pad = read("controller", addresses::padSlot),
+                          .render = read("render", addresses::acquireSlot),
+                          .image = read("image", addresses::imageSlot)};
++    if (!isSlotPageOk(game.process, slots.pad.address, "controller") ||
++        !isSlotPageOk(game.process, slots.render.address, "render") ||
++        !isSlotPageOk(game.process, slots.image.address, "image")) {
++        return std::nullopt;
++    }
+     /* An own routine that is left from an earlier start would run the menu twice. */
+     if (slots.render.routine != game.address(addresses::acquireRoutine) ||
+         slots.image.routine != game.address(addresses::imageRoutine)) {
+@@ -226,7 +254,8 @@
+ /* Changes them one by one while the game runs. The controller slot is last, as the menu does nothing without it. */
+ bool setSlots(const Game &game, const std::array<const Slot *, 3> &slots) {
+     return std::ranges::all_of(slots, [&](const Slot *slot) {
+-        const bool isSet = replaceDirectly(game.process, slot->address, slot->routine, slot->trampoline);
++        const bool isPageOk = isSlotPageOk(game.process, slot->address, slot->name);
++        const bool isSet = isPageOk && replaceDirectly(game.process, slot->address, slot->routine, slot->trampoline);
+         if (!isSet) {
+             log("hooks: the ", slot->name, " slot could not be changed");
+         }
+@@ -236,6 +265,9 @@
+ 
+ /* Whether the slot does not lead to `trampoline` any more. */
+ bool resetSlot(const Game &game, const Slot &slot, uint64_t trampoline) {
++    if (!isSlotPageOk(game.process, slot.address, slot.name)) {
++        return false;
++    }
+     constexpr int32_t mostTries = 5;
+     for (int32_t i = 0; i < mostTries; i++) {
+         const auto now = game.process.read<uint64_t>(slot.address);
+@@ -285,17 +317,40 @@
+         return true;
+     }
+ 
+-    /* Nothing leads to the routine yet. */
++    /* Nothing leads to the routine yet. The room is looked at once more right before the stub is written. */
+     [[nodiscard]] bool fill(const MachineCode &routine) const {
+-        return routine.size() <= requestPlace && writeDirectly(game_.process, address_, routine) &&
+-               protect(PROT_READ | PROT_WRITE | PROT_EXEC);
++        if (routine.size() > requestPlace) {
++            return false;
++        }
++        if (!isEmpty()) {
++            log("room: ", Hex{address_}, " is in use again; the stub is not written");
++            return false;
++        }
++        if (!writeDirectly(game_.process, address_, routine)) {
++            return false;
++        }
++        stage("stub-written");
++        if (!protect(PROT_READ | PROT_WRITE | PROT_EXEC)) {
++            return false;
++        }
++        stage("room-rwx");
++        return true;
+     }
+ 
+-    /* As it was before. */
++    /* As it was before. If the protection cannot be restored, fail closed: no zeroing and no further kernel call. */
+     [[nodiscard]] bool clear() const {
+         constexpr std::array<uint8_t, size> zeros = {};
+-        const bool isProtected = protect(PROT_READ | PROT_WRITE);
+-        return (isEmpty() || writeDirectly(game_.process, address_, zeros)) && isEmpty() && isProtected;
++        if (!protect(PROT_READ | PROT_WRITE)) {
++            log("room: the protection could not be restored; not zeroing");
++            return false;
++        }
++        if (isEmpty()) {
++            return true;
++        }
++        if (!writeDirectly(game_.process, address_, zeros)) {
++            return false;
++        }
++        return isEmpty();
+     }
+ 
+     [[nodiscard]] uint64_t address() const { return address_; }
+@@ -376,6 +431,9 @@
+     const MemoryRequest last = room.request().value_or(request); /* it may have come late */
+     memory.isTaken = last.stage >= MemoryRequest::Fills && last.region % pageSize == 0;
+     memory.isRoomClean = isLeft && room.clear();
++    if (memory.isRoomClean) {
++        stage("room-clean");
++    }
+     log("memory: hooked ", isHooked ? "yes" : "NO", ", stage ", last.stage, ", region ", Hex{last.region}, ", protection ", last.protectResult,
+         ", unhooked ", isUnhooked ? "yes" : "NO", ", left ", isLeft ? "yes" : "NO", ", room clean ", memory.isRoomClean ? "yes" : "NO");
+     if (last.stage == MemoryRequest::Done && last.region != 0 && last.region % pageSize == 0 && last.protectResult == 0) {
+@@ -406,6 +464,7 @@
+         !isOwnEntry(id, region, image::writableStart, PROT_READ | PROT_EXEC)) {
+         return "the new code could not be made executable";
+     }
++    stage("region-rx");
+     return nullptr;
+ }
+ 
+@@ -437,6 +496,7 @@
+     if (!room.find()) {
+         return {.result = LoadResult::NotTried};
+     }
++    stage("room-zero");
+ 
+     const Memory memory = takeMemory(game, room, plan.slots.pad, systemCall, plan.at.size);
+     if (memory.region == 0 || !memory.isRoomClean) {
+@@ -446,6 +506,9 @@
+     if (!problem) {
+         log("hooks: about to change the slots");
+         problem = setSlots(game, all) ? nullptr : "the hooks could not be placed";
++        if (!problem) {
++            stage("slots-installed");
++        }
+     }
+     if (problem) {
+         bool isReset = true;
+diff -ruN /tmp/leonida-pr8-read/base/loader/src/process.cpp vendor/olbase/base/loader/src/process.cpp
+--- /tmp/leonida-pr8-read/base/loader/src/process.cpp	2026-12-26 10:18:16
++++ vendor/olbase/base/loader/src/process.cpp	2026-12-27 10:33:31
+@@ -169,12 +169,22 @@
+ bool gainDebuggerRights() {
+     constexpr uint64_t debugger = 0x4800000000010003;
+     const pid_t self = getpid();
++    if (self <= 0) {
++        return false;
++    }
+     if (kernel_get_ucred_authid(self) == debugger) {
+         return true;
+     }
+     uint8_t everything[16];
+     std::ranges::fill(everything, 0xff);
+-    return kernel_set_ucred_authid(self, debugger) == 0 && kernel_set_ucred_caps(self, everything) == 0;
++    if (kernel_set_ucred_authid(self, debugger) != 0) {
++        return false;
++    }
++    if (kernel_set_ucred_caps(self, everything) != 0) {
++        return false;
++    }
++    /* Read back: the callers abort when this is false, so the check must not pass on a wrong state. */
++    return kernel_get_ucred_authid(self) == debugger;
+ }
+ 
+ std::optional<RunningTitle> findRunningTitle(const char *const *titleIds) {

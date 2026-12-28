@@ -1,0 +1,75 @@
+#!/usr/bin/env python3.11
+"""rs-modsign — Ed25519 key generation, signing and verification for .rsmod packs."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rsmodlib as lib  # noqa: E402
+
+
+def _print(obj: object) -> None:
+    print(json.dumps(obj, indent=2))
+
+
+def _fail(exc: Exception) -> int:
+    if isinstance(exc, lib.UsageError):
+        _print(lib.report_error("USAGE", str(exc)))
+        return 2
+    if isinstance(exc, lib.Refusal):
+        _print({"ok": False, "errors": [exc.as_dict()]})
+        return 3
+    _print(lib.report_error("BAD_PACK", f"unexpected error: {exc}"))
+    return 3
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise lib.UsageError(message)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = _ArgumentParser(prog="rs-modsign", description="Ed25519 signing for RetailStack .rsmod packs.")
+    sub = ap.add_subparsers(dest="cmd", required=True, parser_class=_ArgumentParser)
+
+    p_key = sub.add_parser("keygen", help="create a 32-byte seed and 32-byte public key (mode 0600)")
+    p_key.add_argument("--seed-out", required=True)
+    p_key.add_argument("--pub-out", required=True)
+
+    p_sign = sub.add_parser("sign", help="sign an unpacked .rsmod directory in place")
+    p_sign.add_argument("src_dir")
+    p_sign.add_argument("--seed", required=True, help="32-byte raw Ed25519 seed file")
+    p_sign.add_argument("--allow-builtin", action="store_true", help="internal fixtures only")
+
+    p_verify = sub.add_parser("verify", help="validate a pack and verify its Ed25519 signature")
+    p_verify.add_argument("pack")
+    p_verify.add_argument("--pubkey", required=True, metavar="HEX")
+    p_verify.add_argument("--allow-builtin", action="store_true", help="internal fixtures only")
+
+    try:
+        args = ap.parse_args(argv)
+        if args.cmd == "keygen":
+            result = lib.keygen(Path(args.seed_out), Path(args.pub_out))
+            _print(result)
+            return 0
+        if args.cmd == "sign":
+            result = lib.sign_rsmod_dir(args.src_dir, args.seed, allow_builtin=args.allow_builtin)
+            _print(result)
+            return 0 if result.get("ok") else 3
+        if args.cmd == "verify":
+            result = lib.validate_rsmod(
+                args.pack, allow_unsigned=False, pubkey_hex=args.pubkey, allow_builtin=args.allow_builtin
+            )
+            _print(result)
+            return 0 if result.get("ok") else 3
+    except Exception as exc:
+        return _fail(exc)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

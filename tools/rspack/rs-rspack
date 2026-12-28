@@ -1,0 +1,107 @@
+#!/usr/bin/env python3.11
+"""rs-rspack — RetailStack .rspack validator, deterministic packer and signer (host only)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rspacklib  # noqa: E402
+
+
+def _pubkey(text: str) -> bytes:
+    value = text.strip().lower()
+    if value.startswith("0x"):
+        value = value[2:]
+    if len(value) != 64 or any(ch not in "0123456789abcdef" for ch in value):
+        raise argparse.ArgumentTypeError("public key must be 32 bytes as 64 hex characters")
+    return bytes.fromhex(value)
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise rspacklib.UsageError(message)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = _ArgumentParser(
+        prog="rs-rspack",
+        description="RetailStack .rspack validator, deterministic packer and signer (host only, rs-asset-pack/1).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=_ArgumentParser)
+
+    validate = sub.add_parser("validate", help="validate a .rspack directory or ZIP")
+    validate.add_argument("pack", type=Path, help="pack directory or .rspack ZIP")
+    validate.add_argument("--allow-unsigned", action="store_true", help="allow a dev pack with no signature")
+    validate.add_argument("--pubkey", type=_pubkey, default=None, help="Ed25519 public key (64 hex chars)")
+    validate.add_argument("--sig-bypass-active", action="store_true",
+                          help="research only: allow structural validation of rebuild/new modes")
+
+    pack = sub.add_parser("pack", help="pack a validated directory into a deterministic .rspack ZIP")
+    pack.add_argument("src", type=Path, help="pack source directory")
+    pack.add_argument("--out", type=Path, required=True, help="output .rspack path")
+    pack.add_argument("--allow-unsigned", action="store_true", help="allow a dev pack with no signature")
+    pack.add_argument("--pubkey", type=_pubkey, default=None, help="Ed25519 public key (64 hex chars)")
+    pack.add_argument("--sig-bypass-active", action="store_true",
+                      help="research only: allow packing rebuild/new modes")
+    pack.add_argument("--force", action="store_true", help="replace an existing output file")
+
+    keygen = sub.add_parser("keygen", help="create a 32-byte Ed25519 seed and public key (mode 0600)")
+    keygen.add_argument("--seed-out", type=Path, required=True, help="output seed file (secret)")
+    keygen.add_argument("--pub-out", type=Path, required=True, help="output public-key file (32 raw bytes)")
+
+    sign = sub.add_parser("sign", help="sign an unpacked .rspack directory in place")
+    sign.add_argument("src", type=Path, help="unpacked pack directory to sign")
+    sign.add_argument("--seed", type=Path, required=True, help="32-byte raw Ed25519 seed file")
+    return parser
+
+
+def _emit(payload: dict) -> None:
+    print(json.dumps(payload, sort_keys=True, ensure_ascii=False))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _parser()
+    try:
+        args = parser.parse_args(argv)
+        if args.command == "validate":
+            pack = rspacklib.load_pack(
+                args.pack,
+                allow_unsigned=args.allow_unsigned,
+                pubkey=args.pubkey,
+                sig_bypass_active=args.sig_bypass_active,
+            )
+            report = rspacklib.make_report(pack)
+        elif args.command == "pack":
+            report = rspacklib.pack_dir(
+                args.src,
+                args.out,
+                allow_unsigned=args.allow_unsigned,
+                pubkey=args.pubkey,
+                sig_bypass_active=args.sig_bypass_active,
+                force=args.force,
+            )
+        elif args.command == "keygen":
+            report = rspacklib.keygen(args.seed_out, args.pub_out)
+        elif args.command == "sign":
+            report = rspacklib.sign_pack_dir(args.src, args.seed)
+        else:  # pragma: no cover - argparse enforces
+            raise rspacklib.UsageError("unknown command")
+    except rspacklib.UsageError as exc:
+        _emit({"ok": False, "errors": [{"code": "USAGE", "message": str(exc)}]})
+        return 2
+    except rspacklib.Refusal as exc:
+        _emit({"ok": False, "errors": [exc.to_dict()]})
+        return 3
+    except OSError as exc:
+        _emit({"ok": False, "errors": [{"code": "IO_ERROR", "message": str(exc)}]})
+        return 3
+    _emit(report)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

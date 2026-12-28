@@ -1,0 +1,28 @@
+# Never commit game inputs, keys, dumps or archives
+inputs/
+local-keys/
+*.keyring
+*.key
+*.pem
+console-state/
+*.log
+
+# Build output, caches, editor noise
+build/
+dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+
+# Console build artifacts (keep payload source)
+*.elf
+# Vendored third-party payloads (do not ignore; keep vendor manifests valid)
+!xom/jailbreak-1442/el_nino/elfldr.elf
+!xom/jailbreak-1442/el_nino/payloads/*.elf
+!xom/jailbreak-1442/autoloader/payloads/*.elf
+*.self
+*.bin
+*.bin.tmp
+*.rpf
+*.sprx

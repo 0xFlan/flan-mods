@@ -1,0 +1,63 @@
+{
+  "format": "rs-mod-decl/1",
+  "id": "demo_trainer",
+  "name": "Demo Trainer",
+  "version": "1.0.0",
+  "author": "RetailStack",
+  "capabilities": ["player", "vehicle", "world", "config"],
+  "config": [
+    {"key": "god", "type": "bool", "default": false},
+    {"key": "heal", "type": "int", "default": 25, "min": 0, "max": 100, "step": 5},
+    {"key": "hour", "type": "int", "default": 12, "min": 0, "max": 23, "step": 1},
+    {"key": "weather", "type": "choice", "choices": ["Sunny", "Clear", "Clouds"], "default": "Sunny"}
+  ],
+  "page": {
+    "title": "Demo Trainer",
+    "items": [
+      {
+        "type": "toggle",
+        "id": "god_mode",
+        "label": "God mode",
+        "config": "god",
+        "actions": [{"call": "player.set_invincible", "args": ["$value"]}]
+      },
+      {
+        "type": "action",
+        "id": "heal",
+        "label": "Heal player",
+        "actions": [{"call": "player.heal", "args": [{"config": "heal"}]}]
+      },
+      {
+        "type": "number",
+        "id": "hour",
+        "label": "Hour",
+        "config": "hour"
+      },
+      {
+        "type": "action",
+        "id": "set_time",
+        "label": "Set time",
+        "actions": [{"call": "world.set_time", "args": [{"config": "hour"}, 0]}]
+      },
+      {
+        "type": "choice",
+        "id": "weather",
+        "label": "Weather",
+        "config": "weather",
+        "actions": [{"call": "world.set_weather", "args": [{"config": "weather"}]}]
+      },
+      {
+        "type": "action",
+        "id": "repair",
+        "label": "Repair vehicle",
+        "actions": [{"call": "vehicle.repair", "args": []}]
+      },
+      {
+        "type": "info",
+        "id": "about",
+        "label": "About",
+        "text": "Example declarative mod"
+      }
+    ]
+  }
+}

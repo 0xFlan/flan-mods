@@ -436,7 +436,7 @@ class StateAndTextTests(unittest.TestCase):
 
     def test_scenarios_render_expected_text(self) -> None:
         expected = {
-            "demo": ("Status/Logs", ["RS Menu", "PHASE B", "PAID: YES", "PAID applied this boot: yes",
+            "demo": ("Status/Logs", ["Flan Mod Menu", "PHASE B", "PAID: YES", "PAID applied this boot: yes",
                                      "Phase B - code access proven; PAID path"]),
             "safe-mode": ("Mods", [mm.SAFE_MODE_BANNER_TEXT, "Mods: off (safe mode)", "PHASE A"]),
             "assets": ("Assets", ["L2/L3 unavailable in this session", "Assets", "Enable asset overrides"]),
@@ -485,12 +485,12 @@ class ModBrowserTests(unittest.TestCase):
         canvas = mm.render_menu(mock)
         texts = canvas.texts()
         for token in (
-            "RS MOD BROWSER", "CATALOG", "FILTER: ALL", "MOD DETAIL",
+            "FLAN MOD MENU", "CATALOG", "FILTER: ALL", "MOD DETAIL",
             "Kerosene", "Homestead", "Real Vehicles Pack", "Demo Trainer",
             "ACCEPT: OPEN DETAILS", "L1+R3 CLOSE MENU",
         ):
             self.assertIn(token, texts)
-        self.assertNotIn("RS Menu", texts)
+        self.assertNotIn("Flan Mod Menu", texts)
         self.assertTrue(all(t.isascii() for t in texts))
         ops = {cmd[0] for cmd in canvas.commands}
         self.assertTrue({"fill_rect", "outline_rect", "line", "text"} <= ops, ops)
@@ -506,7 +506,7 @@ class ModBrowserTests(unittest.TestCase):
         self.assertFalse(mock.browser.open)
         self.assertTrue(mock.is_open)
         self.assertEqual(mock.current_tab_name, "Mods")
-        self.assertIn("RS Menu", texts_of(mock))
+        self.assertIn("Flan Mod Menu", texts_of(mock))
         # Opening again and pressing the menu combo closes the menu and browser.
         self.assertIn("browser:open", mock.handle(mm.InputFrame.of("ACCEPT")).events)
         result = mock.handle(mm.InputFrame.of("L1", "R3"))
@@ -671,7 +671,7 @@ class ModBrowserTests(unittest.TestCase):
         safe = open_browser(mm.MenuState(safe_mode=True, loaded_mods=["x"], active_packs=["p"]))
         texts = texts_of(safe)
         self.assertIn("SAFE MODE", texts)
-        self.assertIn("RS MOD BROWSER", texts)
+        self.assertIn("FLAN MOD MENU", texts)
         safe.handle(mm.InputFrame.of("ACCEPT"))  # details
         result = safe.handle(mm.InputFrame.of("ACCEPT"))  # blocked
         self.assertIn("browser:blocked:safe-mode", result.events)

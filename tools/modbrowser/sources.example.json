@@ -1,0 +1,26 @@
+{
+  "schema": "rs-modbrowser-sources/1",
+  "sources": [
+    {
+      "id": "nexus",
+      "type": "nexus",
+      "enabled": true,
+      "game": "gta6",
+      "api_base": "https://api.nexusmods.com"
+    },
+    {
+      "id": "github-gtavi",
+      "type": "github_topic",
+      "enabled": true,
+      "topics": ["gtavi-mods", "viper-mods"],
+      "api_base": "https://api.github.com",
+      "per_page": 30
+    },
+    {
+      "id": "community-catalog",
+      "type": "catalog_feed",
+      "enabled": false,
+      "url": "https://raw.githubusercontent.com/0xFlan/flan-mods/main/catalog/remote.json"
+    }
+  ]
+}

@@ -54,6 +54,43 @@ struct Overlay {
     OverlayLine lines[mostOverlayLines];
 };
 
+/* Full-screen mod browser screen (Flan Mod Menu). */
+struct BrowserRowView {
+    char name[80];
+    char meta[160];
+    char state[16];
+    bool selected = false;
+};
+
+struct BrowserView {
+    bool open = false;
+    bool detail = false;
+    bool safeMode = false;
+    bool error = false;
+    bool hasSelection = false;
+    uint8_t filter = 0;
+    char title[32];
+    char filterName[16];
+    int32_t shown = 0;
+    int32_t total = 0;
+    int32_t selected = 0;
+    int32_t rowCount = 0;
+    BrowserRowView rows[5];
+    char name[80];
+    char version[32];
+    char installedVersion[32];
+    char author[64];
+    char kind[24];
+    char state[16];
+    char size[24];
+    char runtime[32];
+    char needs[80];
+    char source[240];
+    char summary[240];
+    char actionLabel[24];
+    char message[96];
+};
+
 struct View {
     bool menuOpen = false;
     char title[136]; /* may be a text that was searched for */
@@ -71,6 +108,7 @@ struct View {
     bool hasPicture = false;
     Drawing picture = {};
     Overlay overlay;
+    BrowserView browser;
     Theme theme = {};
 };
 

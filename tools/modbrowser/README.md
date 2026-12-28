@@ -14,8 +14,11 @@ mod kind is unsupported.
 
 | Path | Purpose |
 | --- | --- |
-| `rs-modbrowser` | CLI entry point: `validate`, `list`, `install`. |
-| `modbrowser.py` | Catalog parser, HTTPS downloader, verifier and installer. |
+| `rs-modbrowser` | CLI entry point: `validate`, `list`, `install`, `mailbox`. |
+| `modbrowser.py` | Catalog parser, HTTPS downloader, verifier, installer, mailbox consumer. |
+| `rs-modbrowser-remote` | CLI entry point for remote source browse/collect/import. |
+| `remote.py` | HTTPS-only Nexus, GitHub topic and catalog feed browser. |
+| `sources.example.json` | Example remote source config (`rs-modbrowser-sources/1`). |
 | `catalog.example.json` | Valid example catalog with all five kinds. |
 | `run_tests.sh` | Runs the unittest suite. |
 | `tests/test_modbrowser.py` | Unit tests with a local HTTPS test server. |
@@ -138,14 +141,21 @@ Rules enforced by `validate`:
 # Download, verify, validate and install one mod
 ./tools/modbrowser/rs-modbrowser install catalog.json demo_trainer --target ./staging
 ./tools/modbrowser/rs-modbrowser install catalog.json demo_vehicle_pack --target ./staging
+
+# Install every pending loader mailbox request (<id>.stage) and remove markers
+./tools/modbrowser/rs-modbrowser mailbox catalog.json \
+  --mailbox /path/to/console/data/rs/mailbox --target ./staging
 ```
 
-Add `--json` to `validate`, `list` or `install` for one JSON object. Errors
-use `error CODE: message` on stderr, or
+Add `--json` to `validate`, `list`, `install` or `mailbox` for one JSON
+object. Errors use `error CODE: message` on stderr, or
 `{"ok":false,"error":{"code":...,"message":...}}` on stdout with `--json`.
 
 Exit codes: `0` success, `1` usage error, `2` catalog, download or validation
-failure, `4` local file I/O failure.
+failure, `4` local file I/O failure. `mailbox` accepts only regular
+`<id>.stage` files containing `action=stage\nid=<id>\n`, ignores other files,
+and removes a marker only after its install succeeds. Remote browsing is in
+[`docs/REMOTE-MOD-SOURCES.md`](../../docs/REMOTE-MOD-SOURCES.md).
 
 `list` includes `id`, `name`, `version`, `author`, `summary`, `kind`, total
 `size`, `runtime`, `requires`, `signature`, `source_page`, `filename`,
@@ -208,20 +218,36 @@ path traversal, duplicates and file-name conflicts), origin rules, allowed
 same-origin redirects and rejected non-allowlisted/non-HTTPS redirects,
 size/hash checks, oversize and timeout handling,
 validator and zip rejection, atomic file and directory replacement, keeping
-the previous install on failure, installed-state and CLI output. No mod code
-is executed.
+the previous install on failure, installed-state, mailbox markers and CLI
+output. The suite has 41 tests: 25 installer, 14 remote and 2 mailbox. No mod
+code is executed.
 
-## Connecting to the loader and console later
+## Console catalog and mailbox workflow
 
 This tool only stages verified files on the computer. It does not touch the
 console, the FTP server, Payload Manager or the menu.
 
-For the current declarative loader, the staged `<id>.json` files match the
-existing `/data/rs/mods/<id>.json` input path. A later step can upload the
-verified file with the existing host LAN/FTP tools in `tools/` (for example
-the FTP helpers used by `tools/elnino_autostart.py`) after checking the remote
-SHA-256. `.pcm` and `.rsmod` entries need the loader and menu index work
-described in `docs/MOD-BROWSER-PLAN.md` before they can be installed or run on
-the console. `vimod` and `vehicle_pack` entries target the VIModLoader
-backend: transfer the staged archive/folder to `/data/GTAVI-MODS`; do not add
-console network or file I/O to the menu core.
+The console loader reads local catalog files in `/data/rs/catalog/` (up to 16
+files, 512 KiB each, 32 merged entries), builds one bounded `RsCatalogBlock`,
+and lists every kind in **Flan Mod Menu → Mods → Browse mods**. The core has
+no file or network I/O. Staging an entry sends a small request through
+`SharedBlock`; the resident loader checks the id against the catalog, refuses
+safe mode, and writes `/data/rs/mailbox/<id>.stage` atomically. The loader
+detects `INSTALLED`/`UPDATE` state from `/data/rs/staged/` and keeps the
+offline `/data/rs/mods/*.json` path unchanged.
+
+Host workflow:
+
+1. `rs-modbrowser-remote collect --out catalog/remote.json` browses HTTPS
+   sources (Nexus discovery links, GitHub topics with release asset digests,
+   strict catalog feeds). Validate with `rs-modbrowser validate`.
+2. Copy catalog JSON to `/data/rs/catalog/` on the console with the existing
+   LAN/FTP tools.
+3. Stage mods in the console browser, then run `rs-modbrowser mailbox` against
+   the console mailbox folder to download, verify and stage the requests.
+4. Transfer the staged files to the console: `decl` to `/data/rs/mods/`,
+   `pcm`/`rsmod` to `/data/rs/staged/`, and `vimod`/`vehicle_pack` to the
+   VIModLoader `/data/GTAVI-MODS` layout (see `docs/ALL-MODS-SUPPORT.md`).
+
+No console network code exists. The console browser, catalog loader and
+mailbox are host-tested, not yet tested on a console.

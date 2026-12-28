@@ -32,6 +32,7 @@
 #include "ol_loader/verify.hpp"
 #include "ol_loader/wait.hpp"
 #include "ol_version.hpp"
+#include "rs/rs_mailbox.hpp"
 
 extern "C" {
 int32_t sceKernelGetCpuTemperature(int32_t *degrees);
@@ -45,6 +46,7 @@ namespace {
 
 constexpr const char *kStateDir = "/data/rs/state";
 [[maybe_unused]] constexpr const char *kModsDir = "/data/rs/mods";
+constexpr const char *kMailboxDir = "/data/rs/mailbox";
 
 /* Identifies this loader's embedded core image; the session marker carries it. */
 [[maybe_unused]] std::string payloadToken() {
@@ -155,12 +157,14 @@ class StallWatcher {
 /* Does the file work for the core, which leaves its log and settings in the shared block. */
 class CoreMailbox {
   public:
-    CoreMailbox(const Process &process, uint64_t shared) : process_(process), shared_(shared) {}
+    CoreMailbox(const Process &process, uint64_t shared, std::vector<std::string> catalogIds, bool safeMode)
+        : process_(process), shared_(shared), catalogIds_(std::move(catalogIds)), safeMode_(safeMode) {}
 
     /* Returns whether a teleport has started. */
     bool poll() {
         const bool hasStarted = copyLog();
         copySettings();
+        handleBrowserRequest();
         if (canTell_ && polls_++ % pollsBetweenReadings == 0) {
             tellReadings();
         }
@@ -169,6 +173,43 @@ class CoreMailbox {
 
   private:
     static constexpr uint32_t pollsBetweenReadings = 40;
+
+    /* One stage request from the core browser; answered through the shared block. */
+    void handleBrowserRequest() {
+        const uint32_t sequence = readNumber(offsetof(SharedBlock, browserRequestSequence)).value_or(0);
+        if (sequence == 0 || (sequence & 1u) != 0 || sequence == browserSeen_) {
+            return;
+        }
+        const uint32_t action = readNumber(offsetof(SharedBlock, browserRequestAction)).value_or(0);
+        using Id = std::array<char, SharedBlock::browserIdCapacity>;
+        const auto raw = process_.read<Id>(shared_ + offsetof(SharedBlock, browserRequestId));
+        const uint32_t after = readNumber(offsetof(SharedBlock, browserRequestSequence)).value_or(0);
+        if (!raw || after != sequence) {
+            return;
+        }
+        Id id = *raw;
+        id.back() = '\0';
+        const std::string modId(id.data());
+        uint32_t status = SharedBlock::browserStatusDenied;
+        if (action == SharedBlock::browserActionStage && rs::validStageId(modId)) {
+            if (safeMode_) {
+                status = SharedBlock::browserStatusDenied;
+            } else if (std::find(catalogIds_.begin(), catalogIds_.end(), modId) == catalogIds_.end()) {
+                status = SharedBlock::browserStatusUnknown;
+            } else {
+                std::string error;
+                status = rs::writeStageRequest(kMailboxDir, modId, error) ? SharedBlock::browserStatusOk
+                                                                          : SharedBlock::browserStatusIo;
+                if (status != SharedBlock::browserStatusOk) {
+                    log("mailbox: could not queue ", modId, ": ", error);
+                }
+            }
+        }
+        static_cast<void>(process_.write(shared_ + offsetof(SharedBlock, browserAckStatus), bytesOf(status)));
+        static_cast<void>(process_.write(shared_ + offsetof(SharedBlock, browserAckSequence), bytesOf(sequence)));
+        browserSeen_ = sequence;
+        log("browser: stage ", modId, " status ", status);
+    }
 
     /* Not again after a write that was refused. */
     void tellReadings() {
@@ -245,8 +286,11 @@ class CoreMailbox {
 
     Process process_;
     uint64_t shared_;
+    std::vector<std::string> catalogIds_;
+    bool safeMode_ = false;
     uint32_t logSeen_ = 0;
     uint32_t settingsSeen_ = 0;
+    uint32_t browserSeen_ = 0;
     uint32_t polls_ = 0;
     bool canTell_ = true;
 };
@@ -622,7 +666,7 @@ int main() {
     stage("loaded");
     rs::markSessionReady(kStateDir, token);
 
-    CoreMailbox mailbox(game->process, menu.shared);
+    CoreMailbox mailbox(game->process, menu.shared, menu.catalogIds, safeMode);
     StallWatcher watcher(*game);
     TeleportWatcher teleports(*game, menu.shared);
     constexpr useconds_t betweenPolls = 50'000;

@@ -11,18 +11,13 @@ keeps the check-only ELF hash unchanged. The E2a-era release menu ELF
 loaded (stage `loaded`, session `ready`, hooks in place, UI ready;
 `inputs/menu-e2b-2026-12-28/`); the user confirmed on 28 Dec 2026 that
 the menu opens with L1+R3; clean exit pending.**
-**Redesign (2026-12-28): display name
-`Flan Mods`, default `MenuStyle::Interaction` in the upper-left corner
-under the GTA VI health/armor/focus bars (GTA Online interaction-menu
-look, fixed top 360 px at 4K), credit `github.com/0xFlan` at the bottom
-with `Based on Open Leonida` under it. Current payloads: check-only
-`60abaf9a…`, release menu `54a00d19…`. The old menu exited cleanly; the
-redesigned check-only passed (GO) and the redesigned menu was sent once
-and loaded (stage `loaded`, session `ready`, loader pid 154, GTA VI pid
-130); user visual check and clean exit pending. See
-`inputs/flan-check-e2b-2026-12-28/`,
-`inputs/flan-menu-redesign-2026-12-28/` and the new build-output section
-below.**
+**Branding and browser (2026-12-28):** the display name is `Flan Mod Menu`
+(`MENU_NAME := Flan Mod Menu`, `MENU_FILE := FlanMod`). The payload shows
+only `Flan Mod Menu` and the credit `github.com/0xFlan`; old branding strings
+were removed. **Flan Mod Menu → Mods → Browse mods** opens the full-screen
+browser; the loader builds the catalog block and writes stage markers to
+`/data/rs/mailbox/`. Console behavior is not tested yet. Earlier check-only
+and menu hashes in this file belong to older builds; rebuild before use.**
 The separate userland payloads in `xom/launch/`
 and `xom/probe/` were also sent on 27 Dec 2026; see
 `inputs/console-wave4-2026-12-27.md`. T2 (`xom/lab`) passed all six stages
@@ -123,7 +118,7 @@ make -C vendor/olbase BUILD="$BLD" $COMMON test        # host tests + doc exampl
 Outputs stay in `build/olbase/` (never in `vendor/`). This repo path was
 used for the recorded hashes.
 
-## Build outputs (2026-12-28, Flan Mods interaction redesign — current)
+## Build outputs (older interaction redesign; before browser)
 
 | Output | Bytes | SHA-256 |
 | --- | ---: | --- |
@@ -132,27 +127,26 @@ used for the recorded hashes.
 | `build/olbase/core.elf` | 1,716,832 | `88585dce1b877b8e2640a8a9fcd4fbdcc3601bf82a2b21206ca97326a0e5570b` |
 | `build/olbase/core.img` | 1,551,509 | `87af72f8823da08f5cbedc4db91731ddb519463620e4b26801d4d2543fa3af6d` |
 
-- Display name is `Flan Mods` (`menu/config.mk`: `MENU_NAME := Flan Mods`,
-  `MENU_FILE := RetailStack` keeps the old ELF file names). Default menu
-  style is `MenuStyle::Interaction`: compact box in the upper-left corner,
+- That older build used display name `Flan Mods` and old ELF file names.
+  Current config is `MENU_NAME := Flan Mod Menu`, `MENU_FILE := FlanMod`.
+  Default menu style is `MenuStyle::Interaction`: compact box in the upper-left corner,
   left edge 32 px inside the safe area and top fixed at 360 px at 4K so it
   sits below the GTA VI health, armor and focus bars, black translucent
   background, black title and
   footer bars, white selected row with dark text/controls, square corners,
   uppercase title/labels/hints, hidden row icons, no header/footer art or
   blur; hints sit in the footer top line; the footer is 146 px high at
-  100% scale to hold two centered credit lines at the bottom:
-  `github.com/0xFlan` and under it `Based on Open Leonida` (upstream
-  OpenLeonidaMenu credit). Classic style and its controls are
+  100% scale. The current build shows one centered credit line at the bottom:
+  `github.com/0xFlan`. Classic style and its controls are
   still available and unchanged (`menu_style=0`); base tests run Classic
   through `-DOL_BASE_TEST`, menu tests run the new Interaction default.
 - `make release`, `make check-only` and `make test` exit 0 after the
   redesign: base 309 tests passed (new upper-left Panel geometry test),
   loader 41, Python 13 OK, menu 138 tests passed (checks updated for
-  `FLAN MODS`, uppercase labels, `github.com/0xFlan` credit and default
+  `FLAN MOD MENU`, uppercase labels, `github.com/0xFlan` credit and default
   Interaction style); `tests/run_all.sh` exit 0 (22 subsystem runners).
   Two clean rebuilds (`build/flan-r5`, `build/flan-r6`, after the HUD-bar
-  clearance and Open Leonida credit) produced identical hashes for both
+  clearance and credit cleanup) produced identical hashes for both
   ELFs, `core.elf` and `core.img`; `build/olbase` is a copy of r5.
   Evidence: `inputs/flan-menu-redesign-2026-12-28/`.
 - **Sent to the console (2026-12-28).** After the old menu exited cleanly

@@ -1,10 +1,10 @@
-# RS Menu host mock
+# Flan Mod Menu host mock
 
 Status: **offline host-only mock** (Phase 0 foundation). It is our own
 original code (MIT). It does not run on the console, does not touch the
 game, and does not call GFx, natives, the loader or any kernel helper.
 
-The mock models the frozen RS Menu shell from the design of record
+The mock models the Flan Mod Menu shell from the design of record
 (`30` §3.5) and checks layout, navigation, state text and rendering
 output on a 960x540 RGB framebuffer. A preview PNG is written to
 `build/menu_mock/rs_menu_mock.png` (gitignored binary output).
@@ -68,7 +68,7 @@ fields (`last_action_result`, `last_action_item`, `action_log`).
 
 Display rules checked by tests:
 
-- **Header:** `RS Menu` + `PAID: YES/NO` badge + `PHASE A/B` badge.
+- **Header:** `Flan Mod Menu` + `PAID: YES/NO` badge + `PHASE A/B` badge.
 - **Assets:** shows `L2/L3 unavailable in this session` by default; only
   an explicit `l2_l3_enabled=True` changes it (research mode outside
   v1.0). Patch packs are labeled donor sources only.
@@ -93,8 +93,8 @@ Display rules checked by tests:
 
 ## Mod browser (host mock only)
 
-The `Browse mods` action opens a full-screen 960x540 browser with a header,
-filter bar (`ALL`, `INSTALLED`, `AVAILABLE`, `UPDATES`), scrollable catalog,
+The `Browse mods` action opens a full-screen 960x540 browser with a `FLAN MOD MENU`
+header, filter bar (`ALL`, `INSTALLED`, `AVAILABLE`, `UPDATES`), scrollable catalog,
 detail panel, install/update/remove simulation, progress/error/empty states
 and footer controls. Every catalog mod is installable; there is no
 unsupported state or filter. UP/DOWN moves, LEFT/RIGHT changes filter (same
@@ -103,9 +103,11 @@ returns from details then closes the browser to the Mods page. Safe mode
 blocks installs. The detail panel shows `RUNTIME` and, when set, `NEEDS`.
 The sample lists Kerosene and Homestead as VIModLoader mods and Real
 Vehicles Pack as a vehicle pack that VIModLoader converts on PS5. The catalog
-is a local JSON sample; there is no network or file I/O in the mock. See
-`docs/MOD-BROWSER-PLAN.md` for the listing sources and the separate
-host-side installer (`tools/modbrowser/`).
+is a local JSON sample; there is no network or file I/O in the mock. The
+console core now has the same full-screen browser; it reads the loader-built
+catalog block and stages entries through the loader mailbox. See
+`docs/MOD-BROWSER-PLAN.md` for the listing sources, remote CLI and host-side
+installer (`tools/modbrowser/`).
 
 ## What this verifies
 

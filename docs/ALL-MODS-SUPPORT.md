@@ -131,5 +131,9 @@ panic. Therefore:
   catalog kind for them yet because no working runtime exists.
 - The `pcm` and `rsmod` routes need console runtime work. PC mods listed as
   `vimod` and `vehicle_pack` use VIModLoader today.
-- The full-screen browser is implemented in the host mock only; the console
-  menu/loader still need the browser page and install mailbox.
+- The console full-screen browser, loader catalog block and mailbox are
+  implemented and host-tested, but not tested on a console (console
+  unreachable). The host mock and console renderer both list all five kinds;
+  staging writes `/data/rs/mailbox/<id>.stage` for the host tool to consume.
+- The console has no network downloader; remote browsing is host-side via
+  `rs-modbrowser-remote` (`docs/REMOTE-MOD-SOURCES.md`).

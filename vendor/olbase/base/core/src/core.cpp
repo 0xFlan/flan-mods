@@ -22,6 +22,7 @@
 #include "ol/game.hpp"
 #include "ol/log.hpp"
 #include "ol_version.hpp"
+#include "rs_browser.h"
 #include "rs_host.h"
 #include "rs_pal.h"
 
@@ -226,7 +227,20 @@ bool updateNavigation(bool canShow) {
         return false;
     }
     if (canShow) {
+        if (navigation.isOpen() && rsBrowserIsOpen()) {
+            const uint32_t combo = navigation.openCombo();
+            if (combo != 0 && (input.held & combo) == combo && input.isPressed(combo)) {
+                const NavigationEvents events = navigation.update(input);
+                rsBrowserClose();
+                return events.closed;
+            }
+            rsBrowserHandleInput(input);
+            return false;
+        }
         const NavigationEvents events = navigation.update(input);
+        if (!navigation.isOpen() && rsBrowserIsOpen()) {
+            rsBrowserClose();
+        }
         if (events.searched) {
             typeText("Search", lastSearch(),
                      [](const char *text) { navigation.show(search(navigation.searchedPage(), text)); });
@@ -239,6 +253,9 @@ bool updateNavigation(bool canShow) {
     }
     const bool closed = navigation.isOpen();
     navigation.close();
+    if (rsBrowserIsOpen()) {
+        rsBrowserClose();
+    }
     return closed;
 }
 
@@ -256,7 +273,7 @@ void runFrame() {
     nextPretendedButtons = 0;
     const Input all = input;
     if (navigation.isOpen()) {
-        input = withoutButtons(input, navigation.usedButtons());
+        input = withoutButtons(input, navigation.usedButtons() | rsBrowserUsedButtons());
     }
     runFeatures();
     input = all;
@@ -266,12 +283,13 @@ void runFrame() {
     pad.readsSinceTick.store(0);
 
     const bool closed = updateNavigation(canShow);
+    rsBrowserPoll();
     if (canShow && !greeted) {
         greet();
     }
     openCombo.store(canShow ? navigation.openCombo() : 0);
     menuOpen.store(navigation.isOpen());
-    menuButtons.store(navigation.usedButtons());
+    menuButtons.store(navigation.usedButtons() | rsBrowserUsedButtons());
 
     fitOffsets(config.theme);
     if (closed || usedWheel) {
@@ -420,6 +438,7 @@ void startCore(const Host *host) {
         rs_host_set_build(host->gameVersion);
     }
     rs_host_set_mods(static_cast<const RsModsBlock *>(host->rsMods), host->rsHostFlags);
+    rsBrowserReset();
     fitOffsets(config.theme);
     resetView();
     resetRendering();

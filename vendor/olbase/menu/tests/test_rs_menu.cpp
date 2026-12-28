@@ -2,7 +2,10 @@
 #include "game.hpp"
 
 #include "ol/ol.hpp"
+#include "core/shared.hpp"
 #include "rs_api.h"
+#include "rs_browser.h"
+#include "rs_catalog_block.h"
 #include "rs_decl.h"
 #include "rs_decl_calls.h"
 #include "rs_host.h"
@@ -21,9 +24,10 @@ TEST(rsModsPageShowsSafeModeFromHostFlag) {
     test::game.host.rsHostFlags = RS_HOST_FLAG_SAFE_MODE;
     test::game.host.rsModCount = 0;
     test::openMenu();
-    CHECK(test::shows("FLAN MODS"));
+    CHECK(test::shows("FLAN MOD MENU"));
     CHECK(test::shows("github.com/0xFlan"));
-    CHECK(test::shows("Based on Open Leonida"));
+    CHECK(!test::shows("Open Leonida"));
+    CHECK(!test::shows("Flan Mods"));
     CHECK(test::choose("Mods"));
     CHECK(test::shows(">LOADED<"));
     CHECK(test::shows("safe mode - mods off"));
@@ -171,7 +175,204 @@ std::vector<uint8_t> make_test_block() {
     return b;
 }
 
+struct CatalogDef {
+    const char *id;
+    const char *name;
+    const char *author;
+    const char *version;
+    const char *kindName;
+    const char *runtime;
+    const char *summary;
+    const char *needs;
+    const char *source;
+    const char *installed;
+    uint32_t kindCode;
+    uint32_t state;
+    uint64_t size;
+};
+
+void w64(std::vector<uint8_t> &b, size_t at, uint64_t v) {
+    w32(b, at, static_cast<uint32_t>(v & 0xffffffffu));
+    w32(b, at + 4, static_cast<uint32_t>(v >> 32));
+}
+
+std::vector<uint8_t> make_catalog_block(const CatalogDef *defs, uint32_t count, uint32_t flags = 0) {
+    std::vector<uint8_t> b(RS_CATALOG_BLOCK_MIN_BYTES, 0);
+    for (uint32_t i = 0; i < count && i < RS_CATALOG_MAX; i++) {
+        const size_t rec = RS_CATALOG_RECORDS_OFF + static_cast<size_t>(i) * RS_CATALOG_ENTRY_SIZE;
+        w32(b, rec + 0, str(b, defs[i].id));
+        w32(b, rec + 4, str(b, defs[i].name));
+        w32(b, rec + 8, str(b, defs[i].author));
+        w32(b, rec + 12, str(b, defs[i].version));
+        w32(b, rec + 16, defs[i].summary[0] ? str(b, defs[i].summary) : 0u);
+        w32(b, rec + 20, str(b, defs[i].kindName));
+        w32(b, rec + 24, str(b, defs[i].runtime));
+        w32(b, rec + 28, defs[i].needs[0] ? str(b, defs[i].needs) : 0u);
+        w32(b, rec + 32, defs[i].source[0] ? str(b, defs[i].source) : 0u);
+        w32(b, rec + 36, defs[i].installed[0] ? str(b, defs[i].installed) : 0u);
+        w32(b, rec + 40, defs[i].kindCode);
+        w32(b, rec + 44, defs[i].state);
+        w32(b, rec + 48, 0);
+        w32(b, rec + 52, 0);
+        w64(b, rec + 56, defs[i].size);
+    }
+    w32(b, 0, RS_CATALOG_BLOCK_MAGIC);
+    w32(b, 4, RS_CATALOG_BLOCK_VERSION);
+    w32(b, 8, static_cast<uint32_t>(b.size()));
+    w32(b, 12, count);
+    w32(b, 16, flags);
+    w32(b, 20, 0);
+    return b;
+}
+
+void attach_catalog(std::vector<uint8_t> &storage, uint32_t count) {
+    test::game.host.rsCatalog = reinterpret_cast<const RsCatalogBlock *>(storage.data());
+    test::game.host.rsCatalogSize = storage.size();
+    test::game.host.rsCatalogCount = count;
+    rsBrowserReset();
+}
+
+void choose_browser() {
+    test::openMenu();
+    CHECK(test::choose("Mods"));
+    CHECK(test::shows("BROWSE MODS"));
+    CHECK(test::choose("Browse mods"));
+    CHECK(test::shows("FLAN MOD MENU"));
+    CHECK(test::shows("CATALOG"));
+}
+
 } // namespace
+
+TEST(rsBrowserListsAndStagesEveryModKind) {
+    test::start();
+    const CatalogDef defs[] = {
+        {"decl-one", "Decl Mod", "Tester", "1.0.0", "decl", "decl", "A decl mod", "rs-decl/1", "catalog/mods.json", "",
+         RS_CATALOG_KIND_DECL, RS_CATALOG_STATE_AVAILABLE, 1200},
+        {"pcm-one", "PCM Mod", "Tester", "1.1.0", "pcm", "pcm", "A pcm mod", "", "catalog/mods.json", "",
+         RS_CATALOG_KIND_PCM, RS_CATALOG_STATE_AVAILABLE, 2048},
+        {"rsmod-one", "RSMod", "Tester", "1.2.0", "rsmod", "rsmod", "A script mod", "rsmod/1", "catalog/mods.json", "",
+         RS_CATALOG_KIND_RSMOD, RS_CATALOG_STATE_AVAILABLE, 4096},
+        {"vimod-one", "VIMod Mod", "Tester", "1.3.0", "vimod", "vimod-loader", "A vimod beta mod", "", "catalog/mods.json", "",
+         RS_CATALOG_KIND_VIMOD, RS_CATALOG_STATE_AVAILABLE, 8192},
+        {"vehicle-one", "Real Vehicles Pack", "Tester", "1.4.0", "vehicle_pack", "vehicle_pack", "A vehicle pack", "",
+         "catalog/mods.json", "", RS_CATALOG_KIND_VEHICLE_PACK, RS_CATALOG_STATE_AVAILABLE, 3710220096ULL},
+    };
+    std::vector<uint8_t> storage = make_catalog_block(defs, 5);
+    attach_catalog(storage, 5);
+    choose_browser();
+    CHECK(test::shows("FILTER: ALL"));
+    CHECK(test::shows("MODS 5/5"));
+    CHECK(test::shows("Decl Mod"));
+    CHECK(test::shows("PCM Mod"));
+    CHECK(test::shows("Real Vehicles Pack"));
+    CHECK(test::shows("3.46 GB"));
+    SharedBlock *shared = test::game.host.shared;
+    for (uint32_t i = 0; i < 5; i++) {
+        if (i > 0) {
+            CHECK(test::shows(defs[i].name));
+            test::press(buttons::padDown);
+        }
+        test::press(buttons::cross);
+        CHECK(test::shows("MOD DETAIL"));
+        CHECK(test::shows(defs[i].name));
+        CHECK(test::shows(defs[i].summary));
+        CHECK(test::shows(defs[i].kindName));
+        CHECK(test::shows(defs[i].runtime));
+        CHECK(test::shows("ACCEPT: STAGE"));
+        test::press(buttons::cross);
+        CHECK_EQUAL(static_cast<int32_t>(shared->browserRequestAction), 1);
+        CHECK(std::strcmp(shared->browserRequestId, defs[i].id) == 0);
+        CHECK((shared->browserRequestSequence & 1u) == 0u);
+        CHECK(test::shows("Queueing "));
+        CHECK(test::shows(defs[i].name));
+        CHECK(test::shows("..."));
+        shared->browserAckSequence = shared->browserRequestSequence;
+        shared->browserAckStatus = SharedBlock::browserStatusOk;
+        test::frame();
+        CHECK(test::shows("Queued "));
+        CHECK(test::shows("ACCEPT: QUEUED"));
+        test::press(buttons::circle);
+    }
+    test::press(test::openCombo);
+    CHECK(!test::shows("MOD DETAIL"));
+    CHECK(!test::shows("FLAN MOD MENU"));
+}
+
+TEST(rsBrowserFiltersAndShowsUpdateState) {
+    test::start();
+    const CatalogDef defs[] = {
+        {"alpha", "Alpha", "Tester", "1.0.0", "decl", "decl", "Available decl", "", "", "",
+         RS_CATALOG_KIND_DECL, RS_CATALOG_STATE_AVAILABLE, 100},
+        {"beta", "Beta", "Tester", "3.0.0", "vimod", "vimod-loader", "Needs an update", "vimod-loader/0.34",
+         "https://github.com/example/beta", "2.9.0", RS_CATALOG_KIND_VIMOD, RS_CATALOG_STATE_UPDATE, 200},
+        {"gamma", "Gamma", "Tester", "1.0.0", "pcm", "pcm", "Installed pcm", "", "", "1.0.0",
+         RS_CATALOG_KIND_PCM, RS_CATALOG_STATE_INSTALLED, 300},
+        {"delta", "Delta", "Tester", "1.0.0", "vehicle_pack", "vehicle_pack", "Available pack", "", "", "",
+         RS_CATALOG_KIND_VEHICLE_PACK, RS_CATALOG_STATE_AVAILABLE, 400},
+    };
+    std::vector<uint8_t> storage = make_catalog_block(defs, 4);
+    attach_catalog(storage, 4);
+    choose_browser();
+    CHECK(test::shows("MODS 4/4"));
+    test::press(buttons::r1);
+    CHECK(test::shows("FILTER: INSTALLED"));
+    CHECK(test::shows("MODS 2/4"));
+    CHECK(test::shows("Beta"));
+    CHECK(test::shows("Gamma"));
+    CHECK(!test::shows("Alpha"));
+    CHECK(!test::shows("Delta"));
+    test::press(buttons::r1);
+    CHECK(test::shows("FILTER: AVAILABLE"));
+    CHECK(test::shows("MODS 2/4"));
+    CHECK(test::shows("Alpha"));
+    CHECK(test::shows("Delta"));
+    CHECK(!test::shows("Beta"));
+    CHECK(!test::shows("Gamma"));
+    test::press(buttons::r1);
+    CHECK(test::shows("FILTER: UPDATES"));
+    CHECK(test::shows("MODS 1/4"));
+    CHECK(test::shows("Beta"));
+    CHECK(!test::shows("Alpha"));
+    test::press(buttons::cross);
+    CHECK(test::shows("VERSION: 3.0.0 (INSTALLED 2.9.0)"));
+    CHECK(test::shows("STATE: UPDATE"));
+    CHECK(test::shows("NEEDS: vimod-loader/0.34"));
+    CHECK(test::shows("ACCEPT: STAGE UPDATE"));
+    test::press(buttons::l1);
+    CHECK(test::shows("FILTER: AVAILABLE"));
+    CHECK(!test::shows("ACCEPT: STAGE UPDATE"));
+    test::press(buttons::r1);
+    test::press(buttons::cross);
+    test::press(buttons::cross);
+    SharedBlock *shared = test::game.host.shared;
+    CHECK_EQUAL(static_cast<int32_t>(shared->browserRequestAction), 1);
+    CHECK(std::strcmp(shared->browserRequestId, "beta") == 0);
+    shared->browserAckSequence = shared->browserRequestSequence;
+    shared->browserAckStatus = SharedBlock::browserStatusDenied;
+    test::frame();
+    CHECK(test::shows("ERROR: Request denied"));
+}
+
+TEST(rsBrowserSafeModeBlocksStage) {
+    test::start();
+    const CatalogDef defs[] = {
+        {"safe-one", "Safe Mod", "Tester", "1.0.0", "decl", "decl", "Safe mode test", "", "", "",
+         RS_CATALOG_KIND_DECL, RS_CATALOG_STATE_AVAILABLE, 100},
+    };
+    std::vector<uint8_t> storage = make_catalog_block(defs, 1);
+    attach_catalog(storage, 1);
+    test::game.host.rsHostFlags = RS_HOST_FLAG_SAFE_MODE;
+    choose_browser();
+    CHECK(test::shows("SAFE MODE"));
+    test::press(buttons::cross);
+    CHECK(test::shows("ACCEPT: STAGE"));
+    test::press(buttons::cross);
+    CHECK(test::shows("ERROR: Safe mode: staging is off"));
+    CHECK_EQUAL(static_cast<int32_t>(test::game.host.shared->browserRequestSequence), 0);
+    test::press(buttons::circle);
+    test::press(buttons::circle);
+    CHECK(test::shows("BROWSE MODS"));
+}
 
 TEST(rsModsPageListsModsAndOpensGeneratedPage) {
     test::start();

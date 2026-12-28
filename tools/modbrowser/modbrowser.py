@@ -1063,6 +1063,59 @@ def install_entry(
     return _install_single_file(catalog, entry, target, ssl_context)
 
 
+MAX_STAGE_BYTES = 128
+
+
+def read_stage_requests(mailbox_dir: str | Path) -> list[tuple[str, Path]]:
+    """Read valid `<id>.stage` markers written by the loader mailbox."""
+    mailbox = Path(mailbox_dir)
+    if mailbox.is_symlink() or not mailbox.is_dir():
+        raise LocalIoError(f"mailbox is not a directory: {mailbox}")
+    try:
+        items = sorted(mailbox.iterdir(), key=lambda item: item.name)
+    except OSError as exc:
+        raise LocalIoError(f"cannot read mailbox: {exc}") from exc
+    requests: list[tuple[str, Path]] = []
+    for item in items:
+        if not item.name.endswith(".stage"):
+            continue
+        mod_id = item.name[: -len(".stage")]
+        if not ID_RE.fullmatch(mod_id):
+            raise LocalIoError(f"bad stage marker name: {item.name}")
+        if item.is_symlink() or not item.is_file():
+            raise LocalIoError(f"stage marker is not a regular file: {item.name}")
+        try:
+            with item.open("rb") as handle:
+                data = handle.read(MAX_STAGE_BYTES + 1)
+        except OSError as exc:
+            raise LocalIoError(f"cannot read stage marker: {exc}") from exc
+        expected = f"action=stage\nid={mod_id}\n".encode("utf-8")
+        if data != expected:
+            raise LocalIoError(f"bad stage marker content: {item.name}")
+        requests.append((mod_id, item))
+    return requests
+
+
+def consume_mailbox(
+    catalog: Catalog,
+    mailbox_dir: str | Path,
+    target_dir: str | Path,
+    ssl_context: ssl.SSLContext | None = None,
+) -> list[InstallResult]:
+    """Install every valid stage request and remove its marker on success."""
+    requests = read_stage_requests(mailbox_dir)
+    results: list[InstallResult] = []
+    for mod_id, marker in requests:
+        entry = catalog.find(mod_id)
+        result = install_entry(catalog, entry, target_dir, ssl_context)
+        try:
+            marker.unlink()
+        except OSError as exc:
+            raise LocalIoError(f"cannot remove stage marker: {exc}") from exc
+        results.append(result)
+    return results
+
+
 def _installed_state(entry: ModEntry, target: Path) -> bool:
     if entry.kind == "vimod":
         base = target / entry.id
@@ -1141,6 +1194,18 @@ def _build_parser() -> argparse.ArgumentParser:
         "--target", required=True, help="local staging directory"
     )
     p_install.add_argument("--json", action="store_true", help="emit JSON")
+
+    p_mailbox = sub.add_parser(
+        "mailbox", help="install stage requests from a loader mailbox"
+    )
+    p_mailbox.add_argument("catalog", help="path to catalog JSON")
+    p_mailbox.add_argument(
+        "--mailbox", required=True, help="mailbox folder with <id>.stage files"
+    )
+    p_mailbox.add_argument(
+        "--target", required=True, help="local staging directory"
+    )
+    p_mailbox.add_argument("--json", action="store_true", help="emit JSON")
     return parser
 
 
@@ -1218,6 +1283,23 @@ def main(argv: list[str] | None = None) -> int:
                     f"installed {result.entry.id} -> {result.path} "
                     f"({result.entry.total_size} bytes, {result.validated_with})"
                 )
+            return 0
+        if args.command == "mailbox":
+            results = consume_mailbox(catalog, args.mailbox, args.target)
+            if as_json:
+                print(
+                    json.dumps(
+                        {"ok": True, "mods": [result.as_dict() for result in results]}
+                    )
+                )
+            else:
+                for result in results:
+                    print(
+                        f"installed {result.entry.id} -> {result.path} "
+                        f"({result.entry.total_size} bytes, {result.validated_with})"
+                    )
+                if not results:
+                    print("OK: no stage requests")
             return 0
         raise UsageError(f"unknown command: {args.command}")
     except ModBrowserError as exc:

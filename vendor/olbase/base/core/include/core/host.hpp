@@ -46,6 +46,11 @@ struct Host {
     size_t rsModsSize;
     uint32_t rsModCount;
     uint32_t rsHostFlags; /* RS_HOST_FLAG_* */
+
+    /* RetailStack catalog additions (appended; the loader fills them). */
+    const void *rsCatalog; /* RsCatalogBlock in the mapped region, or nullptr */
+    size_t rsCatalogSize;
+    uint32_t rsCatalogCount;
 };
 
 /* The table given to startCore, or nullptr before it. */

@@ -36,6 +36,19 @@ struct SharedBlock {
     volatile uint32_t ticksStarted;
     volatile uint32_t ticksDone;
 
+    /* RetailStack browser stage mailbox: the core writes a request; the loader answers. */
+    static constexpr uint32_t browserIdCapacity = 40;
+    static constexpr uint32_t browserActionStage = 1;
+    static constexpr uint32_t browserStatusOk = 0;
+    static constexpr uint32_t browserStatusDenied = 1;
+    static constexpr uint32_t browserStatusUnknown = 2;
+    static constexpr uint32_t browserStatusIo = 3;
+    volatile uint32_t browserRequestSequence; /* odd while writing; even when stable */
+    volatile uint32_t browserRequestAction;   /* browserActionStage */
+    char browserRequestId[browserIdCapacity];
+    volatile uint32_t browserAckSequence; /* loader copies the request sequence */
+    volatile uint32_t browserAckStatus;   /* browserStatus* */
+
     void log(const char *message);
     /* `write` returns the length of what it wrote. */
     void saveSettings(size_t (*write)(TextWriter &out));

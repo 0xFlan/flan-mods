@@ -1,4 +1,4 @@
-# Flan Mods / RetailStack
+# Flan Mod Menu
 
 Open-source GTA VI story-mode trainer and mod loader for PS5.
 
@@ -7,12 +7,12 @@ console). The menu also carries upstream offsets for `01.002.001`.
 
 ## What is included
 
-- **Flan Mods trainer** — in-game interaction menu (L1 + R3) with Player,
+- **Flan Mod Menu trainer** — in-game interaction menu (L1 + R3) with Player,
   Fitness and relationship, Weapons, Items, Clothes and looks, Vehicles
   (spawner, parts and paint, garage, repair, boost and jump, doors and lights),
   Teleport, Money, People (including bodyguards), World, Camera, Chaos,
-  Quick wheel and Misc (60 FPS, radio, overlay) pages. Built on the vendored
-  MIT OpenLeonidaMenu base with our RetailStack wiring and local changes.
+  Quick wheel and Misc (60 FPS, radio, overlay) pages. Built on a vendored
+  MIT menu base with local changes.
 - **Mod loader (`rs-mod-decl/1`)** — drop declarative JSON mod files in
   `/data/rs/mods/<id>.json`; the loader validates each file, builds a bounded
   block, and the menu generates one page per mod in **Mods**. Mods can toggle
@@ -31,22 +31,25 @@ console). The menu also carries upstream offsets for `01.002.001`.
   [`tools/pcmod/README.md`](tools/pcmod/README.md),
   [`pcm/runtime/README.md`](pcm/runtime/README.md) and
   [`docs/contracts/RS-PCMOD.md`](docs/contracts/RS-PCMOD.md).
-- **Mod browser (host stage 1)** — `menu/rs_menu_mock.py` renders a
-  full-screen 960x540 browser (catalog list, filters, detail panel, runtime
-  and dependency labels, progress and error states). Every catalog mod is
-  installable; there is no unsupported state. `tools/modbrowser/rs-modbrowser`
-  validates a catalog, downloads listed files over allowlisted HTTPS (with
-  allowlisted HTTPS redirects), checks exact size and SHA-256, validates them
-  offline and installs atomically into a local staging folder. Kinds: `decl`,
-  `pcm`, `rsmod`, `vimod` (PC mod zip) and `vehicle_pack` (Real Vehicles
-  Pack). `catalog/mods.json` lists six real first-party mods. PC mods and
+- **Mod browser** — **Flan Mod Menu → Mods → Browse mods** opens a
+  full-screen browser with catalog list, filters, detail panel, runtime and
+  dependency labels, progress and error states. Every catalog mod kind is
+  listed and can be staged: `decl`, `pcm`, `rsmod`, `vimod` (PC mod zip) and
+  `vehicle_pack` (Real Vehicles Pack). The loader reads local catalogs from
+  `/data/rs/catalog/`, builds the bounded `RsCatalogBlock` for the core, and
+  writes stage requests to `/data/rs/mailbox/<id>.stage`. The core does no
+  file or network I/O, and the existing offline `/data/rs/mods/*.json` path
+  is unchanged. Host tools: `rs-modbrowser` validates, downloads over
+  allowlisted HTTPS, verifies size and SHA-256, installs atomically into a
+  staging folder, and consumes mailbox requests (`mailbox`);
+  `rs-modbrowser-remote` browses Nexus Mods (GTA VI hub is empty as of
+  2026-12-28), GitHub mod topics and strict catalog feeds, and writes merged
+  catalogs. `catalog/mods.json` lists six real first-party mods. PC mods and
   vehicle packs use VIModLoader beta 0.34 as the PS5 runtime backend; see
-  [`docs/ALL-MODS-SUPPORT.md`](docs/ALL-MODS-SUPPORT.md).
-  The console menu and loader do not have the browser yet and no mod code is
-  executed. Listing sources, layout and the staged install flow are in
-  [`docs/MOD-BROWSER-PLAN.md`](docs/MOD-BROWSER-PLAN.md); Payload Manager
-  listing steps are in
-  [`docs/PAYLOAD-MANAGER-LISTING.md`](docs/PAYLOAD-MANAGER-LISTING.md).
+  [`docs/ALL-MODS-SUPPORT.md`](docs/ALL-MODS-SUPPORT.md),
+  [`docs/MOD-BROWSER-PLAN.md`](docs/MOD-BROWSER-PLAN.md) and
+  [`docs/REMOTE-MOD-SOURCES.md`](docs/REMOTE-MOD-SOURCES.md). No mod code is
+  executed.
 - **Safety model** — check-only payload first, one menu at a time, safe mode
   after an unclean exit, story mode only, no Online, no stock-file edits, no
   raw memory or native IDs exposed to mods. The loader uses only the existing
@@ -73,15 +76,20 @@ console). The menu also carries upstream offsets for `01.002.001`.
   `pcm/shim/` (513 keys, host filesystem callbacks, Kerosene/Homestead gaps
   covered). It is not linked into the console payload, and the VISE runtime
   shim is not built.
-- **Mod browser host tools** pass their offline tests: 25 menu mock tests
-  (including the full-screen browser) and 25 `rs-modbrowser` catalog and
-  installer tests. `catalog/mods.json` lists Kerosene, Homestead, Real
-  Vehicles Pack, Fight Club VI, SuperGTA and VI Emotes with first-party URLs
-  and SHA-256 values. All six entries were downloaded from their real release
-  URLs and passed exact size and SHA-256 verification on the host on
-  2026-12-28, including the 3.7 GB Real Vehicles Pack. PC mods and vehicle packs run through
-  VIModLoader beta 0.34; the host path is tested, but console behavior is not
-  tested yet. The converted `.pcm` route still needs console runtime work.
+- **Mod browser tests** pass on the host: 25 menu mock tests, 143 console
+  menu/core tests (including full-screen browser list, filters, detail,
+  staging request and loader ack for all five kinds), 41 modbrowser tests
+  (25 installer + 14 remote + 2 mailbox), and loader host tests (119 + 110 +
+  2272 checks). The release ELF builds with only `Flan Mod Menu` branding.
+  The console menu browser, catalog loader and mailbox are **not tested on a
+  console yet** (console unreachable). `catalog/mods.json` lists Kerosene,
+  Homestead, Real Vehicles Pack, Fight Club VI, SuperGTA and VI Emotes with
+  first-party URLs and SHA-256 values; all six were downloaded from their
+  real release URLs and passed size+hash checks on the host on 2026-12-28,
+  including the 3.7 GB Real Vehicles Pack. PC mods and vehicle packs run
+  through VIModLoader beta 0.34; the converted `.pcm` route still needs
+  console runtime work. Console-side network download is not implemented by
+  design.
 
 ## Requirements
 
@@ -125,8 +133,8 @@ CXX=clang++ tests/rs_host/run_tests.sh
 
 Outputs:
 
-- Release menu: `build/flan/release/RetailStackMenu-v0.1.0-rs-unknown.elf`
-- Check-only: `build/flan/release/RetailStack-check.elf`
+- Release menu: `build/flan/release/FlanModMenu-v0.1.0-rs-unknown.elf`
+- Check-only: `build/flan/release/FlanMod-check.elf`
 - PC Mod Converter: `.pcm` packages written by `rs-pcmod` (not committed).
 
 ## Install and run
@@ -135,8 +143,8 @@ Outputs:
 2. Send the check-only ELF first with `pldmgr` or `elfldr` and confirm the
    log says the data check passed and story mode was found.
 3. If the check is clean, send the release menu ELF. One menu at a time.
-4. In story mode press **L1 + R3** to open **Flan Mods**. Close the menu with
-   the same combo; exit GTA VI normally so the loader writes the clean
+4. In story mode press **L1 + R3** to open **Flan Mod Menu**. Close the menu
+   with the same combo; exit GTA VI normally so the loader writes the clean
    session marker.
 5. If a check fails or the console restarts: stop, keep the log, reboot, and
    fix or drop the change. Do not retry in the same boot.
@@ -149,8 +157,31 @@ python3.11 tools/rsmod/rs-declvalidate examples/mods/demo_trainer.json
 
 Copy a valid `<id>.json` to `/data/rs/mods/<id>.json` on the console
 (`/data/rs/mods` is the same path the menu shows under **Mods**), then restart
-GTA VI or resend the payload. Open **Flan Mods → Mods → <mod name>** to use
-its toggle, number, choice, action and info rows.
+GTA VI or resend the payload. Open **Flan Mod Menu → Mods → <mod name>** to
+use its toggle, number, choice, action and info rows. The offline
+`/data/rs/mods/<id>.json` path is unchanged.
+
+### Browse and stage mods
+
+```sh
+# Discover mods from Nexus (discovery links only), GitHub topics and feeds
+python3.11 tools/modbrowser/rs-modbrowser-remote browse
+python3.11 tools/modbrowser/rs-modbrowser-remote collect --out catalog/remote.json
+python3.11 tools/modbrowser/rs-modbrowser validate catalog/remote.json
+
+# After copying catalog JSON files to /data/rs/catalog/ on the console, open
+# Flan Mod Menu -> Mods -> Browse mods. Staging writes /data/rs/mailbox/<id>.stage.
+# On the host, download, verify and stage every pending mailbox request:
+python3.11 tools/modbrowser/rs-modbrowser mailbox catalog/mods.json \
+  --mailbox /path/to/console/data/rs/mailbox --target ./staging
+```
+
+The browser reads only the loader-built catalog block and sends a small stage
+request through the shared block. The resident loader checks the id against
+the catalog and writes the mailbox marker. The host downloads and verifies
+later. Safe mode blocks staging. The console has no network code; see
+[`docs/REMOTE-MOD-SOURCES.md`](docs/REMOTE-MOD-SOURCES.md) for source limits
+(Nexus needs the site/`.nxm` flow; no scraping or rehosting).
 
 ### Convert a PC mod
 
@@ -171,17 +202,17 @@ verify them offline.
 ## Repository layout
 
 ```
-menu/console/              Flan Mods shell and dynamic Mods page
+menu/console/              Flan Mod Menu shell and dynamic Mods page
 host/rs/                   rs_api host, declarative block validator/executor
-loader/rs/                 loader-side session markers and rs-mod-decl parser
-vendor/olbase/             vendored MIT OpenLeonidaMenu loader + menu base
+loader/rs/                 loader-side session markers, catalog loader, mailbox, rs-mod-decl parser
+vendor/olbase/             vendored MIT menu and loader base
 sdk/include/rs_api.h       frozen typed mod ABI (MIT)
 docs/contracts/            API, format and rs-mod-decl/1 contracts
 examples/mods/             example declarative mod
 tools/rsmod/               rs-mod-decl validator and .rsmod tools
 tools/rs_archive/          archive reader/writer research tools
 tools/pcmod/               rs-pcmod: universal PC mod converter (Python, MIT)
-tools/modbrowser/          host-side mod catalog validator and verified installer
+tools/modbrowser/          host catalog validator, verified installer, remote browser CLI
 catalog/mods.json          real first-party mod listings for the browser
 pcm/runtime/               C++17 runtime core for rs-pcmod/1 packages (MIT)
 pcm/shim/                  Win32/CRT/GDI+/ViceHook shim + host filesystem (MIT)

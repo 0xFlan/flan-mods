@@ -5,6 +5,7 @@
 #include "core/store.hpp"
 #include "core/wheel.hpp"
 #include "ol_version.hpp"
+#include "rs_browser.h"
 
 namespace ol {
 
@@ -208,7 +209,10 @@ void publishView(const Navigation &navigation, const Theme &theme) {
     /* Not `next = {}`, which leaves the gaps between fields as they are. They are compared below. */
     __builtin_memset(&next, 0, sizeof next);
     next.theme = theme;
-    if (navigation.isOpen()) {
+    if (rsBrowserIsOpen()) {
+        next.menuOpen = true;
+        rsBrowserFillView(next);
+    } else if (navigation.isOpen()) {
         fillMenu(next, navigation);
     }
     next.overlay = currentOverlay();

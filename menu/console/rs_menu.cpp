@@ -58,7 +58,7 @@ void turnAllOff() {
     moves::stop();
     resetCamera();
     snowfall = 0;
-    showHelp("Flan Mods: everything is off.");
+    showHelp("Flan Mod Menu: everything is off.");
 }
 
 const Host *rsHost() { return ol::host(); }
@@ -122,7 +122,6 @@ constexpr Page rsSettingsPage = {.title = "Settings", .items = settingsItems};
 constexpr Item statusItems[] = {
     Info("Menu", [](TextWriter &out) { out.append(version::menuName, " ", version::menu); }).icon(icons::star),
     Info("Build", [](TextWriter &out) { out.append(version::build); }),
-    Info("Base", [](TextWriter &out) { out.append(version::base); }),
     Info("Game", [](TextWriter &out) { out.append(gameVersion(), " / ", gameTitle()); }),
     Info("Phase", [](TextWriter &out) { out.append("A (data-slot hooks, no code writes)"); }),
     Info("Mods", writeModsStatus),
@@ -141,7 +140,7 @@ constexpr Item rootItems[] = {
     Submenu("Settings", rsSettingsPage).icon(icons::toolbox),
     Submenu("Status / Logs", statusPage).icon(icons::laptop),
 };
-constexpr Page rootPage = {.title = "Flan Mods", .items = rootItems};
+constexpr Page rootPage = {.title = "Flan Mod Menu", .items = rootItems};
 
 /* Every upstream feature stays registered so the existing pages keep working. */
 const Feature *const features[] = {

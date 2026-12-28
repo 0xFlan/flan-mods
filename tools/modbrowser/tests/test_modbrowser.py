@@ -610,6 +610,86 @@ class BrowserInstallTests(unittest.TestCase):
             )
             self.assertEqual(result2.path.read_bytes(), data)
 
+    def _run_mailbox(self, catalog_path: Path, mailbox: Path, target: Path) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        env["SSL_CERT_FILE"] = str(CERT)
+        env.pop("SSL_CERT_DIR", None)
+        return subprocess.run(
+            [
+                sys.executable, str(TOOL), "mailbox", str(catalog_path),
+                "--mailbox", str(mailbox), "--target", str(target), "--json",
+            ],
+            capture_output=True, text=True, env=env,
+        )
+
+    def test_mailbox_installs_stage_request_and_removes_marker(self) -> None:
+        data = decl_bytes()
+        routes = {"/mods/browser_decl.json": (200, {}, data)}
+        with HttpsFixtureServer(routes) as server:
+            doc = base_doc(server.origin)
+            doc["mods"] = [
+                make_entry(
+                    server.origin, "browser_decl", "decl",
+                    "/mods/browser_decl.json", data,
+                )
+            ]
+            catalog_path = write_catalog(self.dir, doc)
+            mailbox = self.dir / "mailbox"
+            mailbox.mkdir()
+            marker = mailbox / "browser_decl.stage"
+            marker.write_text("action=stage\nid=browser_decl\n", encoding="utf-8")
+            (mailbox / "notes.txt").write_text("keep", encoding="utf-8")
+
+            p = self._run_mailbox(catalog_path, mailbox, self.target)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            report = json.loads(p.stdout)
+            self.assertTrue(report["ok"])
+            self.assertEqual([row["id"] for row in report["mods"]], ["browser_decl"])
+            self.assertEqual(report["mods"][0]["kind"], "decl")
+            self.assertFalse(marker.exists())
+            self.assertTrue((mailbox / "notes.txt").exists())
+            self.assertEqual((self.target / "browser_decl.json").read_bytes(), data)
+
+    def test_mailbox_rejects_bad_marker_and_unknown_id(self) -> None:
+        data = decl_bytes()
+        routes = {"/mods/browser_decl.json": (200, {}, data)}
+        with HttpsFixtureServer(routes) as server:
+            doc = base_doc(server.origin)
+            doc["mods"] = [
+                make_entry(
+                    server.origin, "browser_decl", "decl",
+                    "/mods/browser_decl.json", data,
+                )
+            ]
+            catalog_path = write_catalog(self.dir, doc)
+            mailbox = self.dir / "mailbox"
+            mailbox.mkdir()
+            bad = mailbox / "browser_decl.stage"
+            bad.write_text("action=remove\nid=browser_decl\n", encoding="utf-8")
+            p = self._run_mailbox(catalog_path, mailbox, self.target)
+            self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+            self.assertEqual(json.loads(p.stdout)["error"]["code"], "IO")
+            self.assertTrue(bad.exists())
+            self.assert_clean_target()
+
+            bad.unlink()
+            unknown = mailbox / "not_in_catalog.stage"
+            unknown.write_text(
+                "action=stage\nid=not_in_catalog\n", encoding="utf-8"
+            )
+            p = self._run_mailbox(catalog_path, mailbox, self.target)
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+            self.assertEqual(json.loads(p.stdout)["error"]["code"], "CATALOG")
+            self.assertTrue(unknown.exists())
+            self.assert_clean_target()
+
+            unknown.unlink()
+            link = mailbox / "link_one.stage"
+            link.symlink_to(bad)
+            p = self._run_mailbox(catalog_path, mailbox, self.target)
+            self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+            self.assertTrue(link.is_symlink())
+
     def test_install_pcm_success(self) -> None:
         routes = {"/mods/good.pcm": (200, {}, self.good_pcm)}
         with HttpsFixtureServer(routes) as server:

@@ -28,9 +28,11 @@
 #include "ol_version.hpp"
 #include "ui_images.hpp"
 
+#include "rs/rs_catalog_loader.hpp"
 #include "rs/rs_loader_guard.hpp"
 #include "rs/rs_mod_loader.hpp"
 #include "rs_api.h"
+#include "rs_catalog_block.h"
 #include "rs_mods_block.h"
 
 namespace ol::loader {
@@ -41,7 +43,7 @@ namespace {
  * for the game. */
 constexpr size_t mostMemory = 0x350000;
 static_assert(image::memorySize + sizeof(Host) + sizeof(SharedBlock) + sizeof artwork::headerData +
-                      sizeof artwork::footerData + RS_MODS_BLOCK_MAX_BYTES <
+                      sizeof artwork::footerData + RS_MODS_BLOCK_MAX_BYTES + RS_CATALOG_BLOCK_MAX_BYTES <
                   mostMemory,
               "the menu needs more memory than the game has: make its arrays or images smaller");
 
@@ -75,9 +77,10 @@ struct Layout {
     size_t header;
     size_t footer;
     size_t mods;
+    size_t catalog;
     size_t size;
 
-    static Layout of(const Game &game, size_t settingsSize, size_t modsSize) {
+    static Layout of(const Game &game, size_t settingsSize, size_t modsSize, size_t catalogSize) {
         RegionPlan plan(image::memorySize);
         Layout at = {};
         at.host = plan.reserve(sizeof(Host));
@@ -88,6 +91,7 @@ struct Layout {
         at.header = plan.reserve(sizeof artwork::headerData);
         at.footer = plan.reserve(sizeof artwork::footerData);
         at.mods = plan.reserve(modsSize);
+        at.catalog = plan.reserve(catalogSize);
         at.size = plan.pages();
         return at;
     }
@@ -116,6 +120,8 @@ struct Plan {
     std::vector<uint8_t> mods; /* RsModsBlock image for the region */
     uint32_t modCount = 0;
     uint32_t modFlags = 0;
+    std::vector<uint8_t> catalog; /* RsCatalogBlock image for the region */
+    uint32_t catalogCount = 0;
 };
 
 /* Whether a slot address lies on a mapped, readable and non-executable page of the game. The loader writes slots
@@ -244,6 +250,11 @@ std::unique_ptr<Host> hostFor(const Game &game, const Plan &plan, uint64_t regio
     }
     host->rsModCount = plan.modCount;
     host->rsHostFlags = plan.modFlags;
+    if (!plan.catalog.empty()) {
+        host->rsCatalog = reinterpret_cast<const void *>(region + at.catalog);
+        host->rsCatalogSize = plan.catalog.size();
+    }
+    host->rsCatalogCount = plan.catalogCount;
     return host;
 }
 
@@ -266,6 +277,9 @@ std::vector<uint8_t> regionFor(const Game &game, Plan &plan, uint64_t region) {
     put(bytes, at.settings, plan.settings);
     if (!plan.mods.empty()) {
         std::ranges::copy(plan.mods, bytes.begin() + static_cast<ptrdiff_t>(at.mods));
+    }
+    if (!plan.catalog.empty()) {
+        std::ranges::copy(plan.catalog, bytes.begin() + static_cast<ptrdiff_t>(at.catalog));
     }
     put(bytes, at.shared, *shared);
     put(bytes, at.header, artwork::headerData);
@@ -513,8 +527,16 @@ LoadedMenu loadMenu(const Game &game, bool safeMode) {
     plan.modCount = mods.loaded;
     /* Host flags use the RS_HOST_FLAG_* space; block flags use RS_MODS_FLAG_*. */
     plan.modFlags = (mods.flags & RS_MODS_FLAG_SAFE_MODE) != 0u ? RS_HOST_FLAG_SAFE_MODE : 0u;
+    rs::CatalogLoad catalog = rs::loadCatalog("/data/rs/catalog", "/data/rs/staged", "/data/rs/mods",
+                                              "/data/rs/mailbox", safeMode);
+    log("catalog: ", catalog.entries, " entries from ", catalog.catalogs, " catalog(s), skipped ", catalog.skipped);
+    for (const std::string &note : catalog.notes) {
+        log("catalog: ", note);
+    }
+    plan.catalog = std::move(catalog.block);
+    plan.catalogCount = catalog.entries;
     plan.settings.resize(std::min(plan.settings.size(), size_t{SharedBlock::settingsCapacity}));
-    plan.at = Layout::of(game, plan.settings.size() + 1, plan.mods.size());
+    plan.at = Layout::of(game, plan.settings.size() + 1, plan.mods.size(), plan.catalog.size());
     if (plan.clock == 0) {
         log("map: sceKernelGetProcessTime not found, and without a clock the menu cannot tell a pause");
         return {.result = LoadResult::NotTried};
@@ -550,8 +572,13 @@ LoadedMenu loadMenu(const Game &game, bool safeMode) {
         log("map: ", problem, ". Hooks gone ", isReset ? "yes" : "NO", "; its memory stays until the game ends");
         return {.result = LoadResult::LeftOver};
     }
-    log("map: core at ", Hex{memory.region}, ", settings ", plan.settings.size(), " bytes; controller, render and image hooks in place");
-    return {.result = LoadResult::Loaded, .shared = memory.region + plan.at.shared};
+    log("map: core at ", Hex{memory.region}, ", settings ", plan.settings.size(), ", catalog ", plan.catalogCount,
+        " bytes; controller, render and image hooks in place");
+    LoadedMenu loaded;
+    loaded.result = LoadResult::Loaded;
+    loaded.shared = memory.region + plan.at.shared;
+    loaded.catalogIds = std::move(catalog.ids);
+    return loaded;
 }
 
 } // namespace ol::loader

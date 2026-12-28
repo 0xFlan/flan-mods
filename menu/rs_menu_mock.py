@@ -1,10 +1,10 @@
 #!/usr/bin/env python3.11
 # SPDX-License-Identifier: MIT
-"""RS Menu host mock for RetailStack (RetailStack menu skeleton).
+"""Flan Mod Menu host mock (offline, host-only).
 
 This is an OFFLINE, host-only mock. It is not the console menu, and it
 does not call the game, GFx, natives, the loader or any kernel helper.
-It models the frozen RS Menu shell from the design of record (30 §3.5):
+It models the Flan Mod Menu shell from the design of record (30 §3.5):
 
   * tabs in frozen order: Mods, Assets, Trainer, Settings, Status/Logs
   * item types: submenu, toggle, number, choice, action, info
@@ -750,7 +750,7 @@ class ModBrowserState:
 
 
 class RSMenuMock:
-    """Immediate-mode model for the RS Menu shell.
+    """Immediate-mode model for the Flan Mod Menu shell.
 
     Invariants:
       * is_open changes only on a frame that contains the L1+R3 combo.
@@ -1399,7 +1399,7 @@ def render_menu(mock: RSMenuMock) -> Canvas:
     cv.fill_rect(24, 18, 912, 54, C_PANEL)
     cv.outline_rect(24, 18, 912, 54, 2, C_BORDER)
     cv.fill_rect(24, 18, 6, 54, C_ACCENT)
-    cv.text(44, 32, "RS Menu", C_TEXT, 3)
+    cv.text(44, 32, "Flan Mod Menu", C_TEXT, 3)
 
     # PAID badge (neutral/muted unless applied).
     paid_text = "PAID: YES" if state.paid_applied else "PAID: NO"
@@ -1587,7 +1587,7 @@ def render_mod_browser(mock: RSMenuMock) -> Canvas:
     cv.fill_rect(0, 0, WIDTH, 64, C_PANEL)
     cv.fill_rect(0, 0, 8, 64, C_ACCENT)
     cv.outline_rect(0, 0, WIDTH, 64, 2, C_BORDER)
-    cv.text(28, 20, "RS MOD BROWSER", C_TEXT, 3)
+    cv.text(28, 20, "FLAN MOD MENU", C_TEXT, 3)
     if mock.state.safe_mode:
         cv.fill_rect(748, 20, 184, 26, C_SAFE_BG)
         cv.outline_rect(748, 20, 184, 26, 2, C_SAFE_BORDER)
@@ -1817,7 +1817,7 @@ SCENARIOS: tuple[str, ...] = ("demo", "safe-mode", "assets", "trainer", "browser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="RS Menu host mock (offline, host-only)")
+    parser = argparse.ArgumentParser(description="Flan Mod Menu host mock (offline, host-only)")
     parser.add_argument("--scenario", choices=SCENARIOS, default="demo", help="demo state to render")
     parser.add_argument("--png", help="write a 960x540 RGB PNG to this path")
     args = parser.parse_args(argv)

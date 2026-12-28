@@ -45,9 +45,10 @@ TEST(showsTheFrameTimeBesideIt) {
     CHECK(test::shows("#FF4B4B\">10</font>"));
 
     test::openMenu();
-    CHECK(test::shows("FLAN MODS"));
+    CHECK(test::shows("FLAN MOD MENU"));
     CHECK(test::shows("github.com/0xFlan"));
-    CHECK(test::shows("Based on Open Leonida"));
+    CHECK(!test::shows("Open Leonida"));
+    CHECK(!test::shows("Flan Mods"));
     CHECK(test::shows("  FPS  "));
 }
 

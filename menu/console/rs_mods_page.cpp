@@ -10,6 +10,7 @@
 #include "ol/ol.hpp"
 #include "rs_api.h"
 #include "rs_decl.h"
+#include "rs_browser.h"
 #include "rs_host.h"
 #include "rs_mods_block.h"
 
@@ -381,8 +382,13 @@ void build_mod_page(const Page &opened_page) {
     }
 }
 
+void openBrowser() { rsBrowserOpen(); }
+
 void open_mods(const Page & /*page*/) {
     uint32_t row = 0;
+    top_items[row++] = Action("Browse mods", openBrowser)
+                           .icon(icons::backpack)
+                           .about("Open the full-screen mod browser.");
     top_items[row++] = Info("Loaded", writeModsStatus).icon(icons::backpack);
     top_items[row++] = Info("Safe mode", writeSafeMode);
     top_items[row++] = Info("Location", writeLocation);

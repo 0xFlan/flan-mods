@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #include "ol_loader/game.hpp"
 
@@ -18,6 +20,7 @@ enum class LoadResult : uint8_t {
 struct LoadedMenu {
     LoadResult result = LoadResult::NotTried;
     uint64_t shared = 0; /* the SharedBlock */
+    std::vector<std::string> catalogIds; /* accepted browser catalog ids */
 };
 
 /* While the game runs, and without attaching to it: lets the game's own thread ask for memory, copies the core there with

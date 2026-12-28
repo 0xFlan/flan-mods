@@ -32,7 +32,26 @@ constexpr uint32_t ixValueText = 0xD6D6D6;
 constexpr uint32_t ixCreditText = 0xB0B0B0;
 constexpr float creditSize = 24.0F;
 constexpr char creditText[] = "github.com/0xFlan";
-constexpr char basedText[] = "Based on Open Leonida";
+
+/* Full-screen mod browser palette (matches the host mock). */
+constexpr uint32_t brBg = 0x0B1020;
+constexpr uint32_t brPanel = 0x111A2E;
+constexpr uint32_t brDeep = 0x0D1526;
+constexpr uint32_t brBorder = 0x2B3A55;
+constexpr uint32_t brText = 0xF1F5F9;
+constexpr uint32_t brMuted = 0x94A3B8;
+constexpr uint32_t brAccent = 0x93C5FD;
+constexpr uint32_t brSelect = 0x1E3A8A;
+constexpr uint32_t brSelectBorder = 0x60A5FA;
+constexpr uint32_t brSafe = 0x7F1D1D;
+constexpr uint32_t brOn = 0x22C55E;
+constexpr uint32_t brAction = 0xF59E0B;
+constexpr uint32_t brOff = 0x334155;
+constexpr uint32_t brValue = 0xE2E8F0;
+constexpr uint32_t brRowAlt = 0x0F1A30;
+constexpr uint32_t brError = 0xEF4444;
+constexpr int32_t brRows = 5;
+constexpr int32_t brTextCount = 35;
 
 /* Panel layout in stage units at a scale of 100%. */
 constexpr float textSize = 34.0F;
@@ -352,6 +371,235 @@ void TitleTexts::place(const Panel &panel, const Theme &theme, const char *leftT
     right.place(html(Align::Right, rightText).text(), rightBox);
 }
 
+/* Full-screen mod browser: one sprite over the game, with shapes and texts. */
+class BrowserObjects {
+  public:
+    enum TextSlot : int32_t {
+        Title,
+        Badge,
+        Filter,
+        Count,
+        CatalogLabel,
+        RowName,
+        RowMeta = RowName + brRows,
+        RowState = RowMeta + brRows,
+        DetailTitle = RowState + brRows,
+        DetailName,
+        FieldAuthor,
+        FieldVersion,
+        FieldKind,
+        FieldSize,
+        FieldState,
+        FieldRuntime,
+        FieldNeeds,
+        FieldSource,
+        DetailSummary,
+        Action,
+        Status,
+        FooterLeft,
+        FooterRight,
+    };
+
+    bool create(const gfx::Object &parent, const gfx::TextShadow &shadow) {
+        if (!root_.create("flash.display.Sprite") || !sheet_.create(root_) || !parent.addChild(root_)) {
+            return false;
+        }
+        for (gfx::Text &text : texts_) {
+            if (!text.create(root_, shadow)) {
+                return false;
+            }
+        }
+        root_.setVisible(false);
+        return true;
+    }
+
+    void hide() const { root_.setVisible(false); }
+
+    void update(const BrowserView &view, const Theme &theme) {
+        const TextFont font = static_cast<TextFont>(theme.rowFont);
+        sheet_.clear();
+        sheet_.drawRound({.x = 0.0F, .y = 0.0F, .width = stageWidth, .height = stageHeight}, 0.0F, brBg, 0.97);
+        sheet_.drawRound({.x = 0.0F, .y = 0.0F, .width = stageWidth, .height = 256.0F}, 0.0F, brPanel, 1.0);
+        sheet_.drawRound({.x = 0.0F, .y = 0.0F, .width = 32.0F, .height = 256.0F}, 0.0F, brAccent, 1.0);
+        panel({64.0F, 296.0F, 3712.0F, 152.0F}, 16.0F, brDeep, brBorder);
+        panel({64.0F, 488.0F, 2080.0F, 1304.0F}, 20.0F, brDeep, brBorder);
+        panel({2192.0F, 488.0F, 1584.0F, 1304.0F}, 20.0F, brDeep, view.detail ? brSelectBorder : brBorder);
+        panel({64.0F, 1824.0F, 3712.0F, 120.0F}, 14.0F, brPanel, brBorder);
+        if (view.error) {
+            sheet_.drawRound({.x = 72.0F, .y = 1832.0F, .width = 3696.0F, .height = 104.0F}, 10.0F, brSafe, 1.0);
+        }
+        panel({64.0F, 1976.0F, 3712.0F, 144.0F}, 14.0F, brPanel, brBorder);
+        if (view.safeMode) {
+            sheet_.drawRound({.x = 2992.0F, .y = 72.0F, .width = 736.0F, .height = 112.0F}, 12.0F, brSafe, 1.0);
+            sheet_.drawRound({.x = 2992.0F, .y = 72.0F, .width = 736.0F, .height = 112.0F}, 12.0F, brError, 0.25);
+        }
+        sheet_.drawRound({.x = 120.0F, .y = 608.0F, .width = 1968.0F, .height = 4.0F}, 0.0F, brBorder, 1.0);
+        sheet_.drawRound({.x = 2248.0F, .y = 608.0F, .width = 1472.0F, .height = 4.0F}, 0.0F, brBorder, 1.0);
+
+        for (int32_t i = 0; i < brRows; i++) {
+            const float y = 648.0F + (static_cast<float>(i) * 220.0F);
+            const Box row = {.x = 96.0F, .y = y, .width = 2016.0F, .height = 216.0F};
+            if (i < view.rowCount) {
+                if (view.rows[i].selected) {
+                    sheet_.drawRound(row, 12.0F, brSelect, 1.0);
+                    sheet_.drawRound(row, 12.0F, brSelectBorder, 0.12);
+                } else if ((i & 1) != 0) {
+                    sheet_.drawRound(row, 12.0F, brRowAlt, 1.0);
+                }
+                sheet_.drawRound({.x = 112.0F, .y = y + 40.0F, .width = 20.0F, .height = 136.0F}, 6.0F,
+                                 stateColor(view.rows[i].state), 1.0);
+            }
+        }
+        if (view.rowCount > 0 && view.total > 0) {
+            const float trackY = 648.0F;
+            const float trackH = 1100.0F;
+            const float thumbH = clamp(trackH * static_cast<float>(brRows) / static_cast<float>(view.total), 96.0F,
+                                       trackH);
+            const int32_t maxStart = view.total > brRows ? view.total - brRows : 1;
+            const int32_t start = view.selected - browserScroll(view);
+            const float thumbY = trackY + ((trackH - thumbH) * static_cast<float>(start < 0 ? 0 : start)) /
+                                              static_cast<float>(maxStart);
+            sheet_.drawRound({.x = 2096.0F, .y = trackY, .width = 20.0F, .height = trackH}, 8.0F, brOff, 1.0);
+            sheet_.drawRound({.x = 2096.0F, .y = thumbY, .width = 20.0F, .height = thumbH}, 8.0F, brAccent, 1.0);
+        }
+
+        show(texts_[Title], view.title, {112.0F, 68.0F, 2400.0F, 130.0F}, 84, brText, font);
+        show(texts_[Badge], view.safeMode ? "SAFE MODE" : "", {2992.0F, 92.0F, 736.0F, 80.0F}, 44, brText, font,
+             Align::Center);
+        char line[384];
+        TextWriter(line).append("FILTER: ", view.filterName);
+        show(texts_[Filter], line, {120.0F, 334.0F, 1000.0F, 80.0F}, 44, brAccent, font);
+        TextWriter(line).append("LEFT/RIGHT OR L1/R1 CHANGE FILTER  MODS ", view.shown, "/", view.total);
+        show(texts_[Count], line, {1080.0F, 334.0F, 2620.0F, 80.0F}, 44, brMuted, font, Align::Right);
+        show(texts_[CatalogLabel], "CATALOG", {120.0F, 522.0F, 600.0F, 70.0F}, 40, brMuted, font);
+        for (int32_t i = 0; i < brRows; i++) {
+            const float y = 648.0F + (static_cast<float>(i) * 220.0F);
+            const bool has = i < view.rowCount;
+            show(texts_[RowName + i], has ? view.rows[i].name : "", {200.0F, y + 22.0F, 1600.0F, 80.0F}, 48, brText,
+                 font);
+            show(texts_[RowMeta + i], has ? view.rows[i].meta : "", {200.0F, y + 112.0F, 1800.0F, 60.0F}, 32,
+                 brMuted, font);
+            show(texts_[RowState + i], has ? view.rows[i].state : "", {1600.0F, y + 26.0F, 460.0F, 70.0F}, 44,
+                 has ? stateColor(view.rows[i].state) : brMuted, font, Align::Right);
+        }
+        show(texts_[DetailTitle], "MOD DETAIL", {2248.0F, 522.0F, 600.0F, 70.0F}, 40, brMuted, font);
+        if (!view.hasSelection) {
+            show(texts_[DetailName], "NO SELECTION", {2248.0F, 760.0F, 1472.0F, 80.0F}, 44, brMuted, font,
+                 Align::Center);
+            for (int32_t slot = FieldAuthor; slot <= Action; slot++) {
+                texts_[slot].setVisible(false);
+            }
+        } else {
+            show(texts_[DetailName], view.name, {2248.0F, 648.0F, 1472.0F, 80.0F}, 46, brText, font);
+            const float fieldX = 2248.0F;
+            const float fieldY = 744.0F;
+            const float fieldStep = 50.0F;
+            const float fieldW = 1472.0F;
+            auto field = [&](int32_t slot, float step, uint32_t color, const auto &build) {
+                char text[384];
+                build(text);
+                show(texts_[slot], text, {fieldX, fieldY + (static_cast<float>(step) * fieldStep), fieldW, 64.0F}, 34,
+                     color, font);
+            };
+            constexpr size_t fieldCapacity = 384;
+            field(FieldAuthor, 0.0F, brValue, [&](char *out) {
+                TextWriter(out, fieldCapacity).append("AUTHOR: ", view.author);
+            });
+            field(FieldVersion, 1.0F, brValue, [&](char *out) {
+                TextWriter writer(out, fieldCapacity);
+                writer.append("VERSION: ", view.version);
+                if (view.installedVersion[0] != '\0') {
+                    writer.append(" (INSTALLED ", view.installedVersion, ")");
+                }
+            });
+            field(FieldKind, 2.0F, brValue, [&](char *out) {
+                TextWriter(out, fieldCapacity).append("KIND: ", view.kind);
+            });
+            field(FieldSize, 3.0F, brValue, [&](char *out) {
+                TextWriter(out, fieldCapacity).append("SIZE: ", view.size);
+            });
+            field(FieldState, 4.0F, stateColor(view.state), [&](char *out) {
+                TextWriter(out, fieldCapacity).append("STATE: ", view.state);
+            });
+            field(FieldRuntime, 5.0F, brValue, [&](char *out) {
+                TextWriter(out, fieldCapacity).append("RUNTIME: ", view.runtime);
+            });
+            if (view.needs[0] != '\0') {
+                field(FieldNeeds, 6.0F, brValue, [&](char *out) {
+                    TextWriter(out, fieldCapacity).append("NEEDS: ", view.needs);
+                });
+            } else {
+                texts_[FieldNeeds].setVisible(false);
+            }
+            field(FieldSource, 7.0F, brMuted, [&](char *out) {
+                TextWriter(out, fieldCapacity).append("SOURCE: ", view.source[0] != '\0' ? view.source : "local");
+            });
+            show(texts_[DetailSummary], view.summary, {fieldX, 1176.0F, fieldW, 220.0F}, 34, brMuted, font);
+            panel({2248.0F, 1602.0F, 1472.0F, 136.0F}, 12.0F, view.detail ? brSelect : brPanel, brSelectBorder);
+            char action[64];
+            TextWriter(action).append("ACCEPT: ", view.actionLabel);
+            show(texts_[Action], action, {2248.0F, 1648.0F, 1472.0F, 70.0F}, 44, brText, font, Align::Center);
+        }
+        if (view.error) {
+            TextWriter(line).append("ERROR: ", view.message);
+            show(texts_[Status], line, {112.0F, 1856.0F, 3600.0F, 72.0F}, 40, brText, font);
+        } else {
+            show(texts_[Status], view.message[0] != '\0' ? view.message : "READY - SELECT A MOD IN THE CATALOG",
+                 {112.0F, 1856.0F, 3600.0F, 72.0F}, 40, brMuted, font);
+        }
+        show(texts_[FooterLeft],
+             view.detail ? "ACCEPT STAGE  BACK LIST" : "UP/DOWN MOVE  LEFT/RIGHT FILTER  ACCEPT OPEN  BACK CLOSE",
+             {112.0F, 2020.0F, 2300.0F, 70.0F}, 36, brMuted, font);
+        show(texts_[FooterRight], "L1+R3 CLOSE MENU", {2200.0F, 2020.0F, 1500.0F, 70.0F}, 36, brAccent, font,
+             Align::Right);
+        root_.setVisible(true);
+    }
+
+  private:
+    void panel(const Box &box, float radius, uint32_t fill, uint32_t border) {
+        sheet_.drawRound(box.grown(4.0F), radius + 4.0F, border, 1.0);
+        sheet_.drawRound(box, radius, fill, 1.0);
+    }
+
+    static uint32_t stateColor(const char *state) {
+        if (sameText(state, "INSTALLED")) {
+            return brOn;
+        }
+        if (sameText(state, "UPDATE")) {
+            return brAction;
+        }
+        if (sameText(state, "QUEUED")) {
+            return brAccent;
+        }
+        return brAccent;
+    }
+
+    static int32_t browserScroll(const BrowserView &view) {
+        int32_t start = view.selected - (brRows / 2);
+        if (start > view.total - brRows) {
+            start = view.total - brRows;
+        }
+        return start < 0 ? 0 : start;
+    }
+
+    static void show(gfx::Text &text, const char *value, const Box &box, int32_t size, uint32_t color, TextFont font,
+                     Align align = Align::Left) {
+        if (!value || value[0] == '\0') {
+            text.setVisible(false);
+            return;
+        }
+        char html[htmlCapacity];
+        TextWriter out(html);
+        const TextSpan span = {.text = value, .size = size, .color = color, .font = font};
+        writeHtmlLine(out, align, {&span, 1});
+        text.place(html, box);
+    }
+
+    gfx::Object root_;
+    gfx::Shape sheet_;
+    gfx::Text texts_[brTextCount];
+};
+
 /* What is cut to the shape of a panel. */
 struct PanelArt {
     gfx::MaskedLayer layer;
@@ -414,7 +662,11 @@ class MenuObjects {
 
     void updateOverlay(const Overlay &overlay);
     void updateMenu(const View &view);
-    void hideMenu() const { menu_.setVisible(false); }
+    void updateBrowser(const View &view);
+    void hideMenu() const {
+        menu_.setVisible(false);
+        browser_.hide();
+    }
 
   private:
     bool build();
@@ -438,6 +690,7 @@ class MenuObjects {
 
     gfx::Object root_;
     gfx::Object menu_;
+    BrowserObjects browser_;
     gfx::Shape shadowShape_;
     gfx::MaskedLayer blurLayer_; /* the blurred scene, cut to the panel */
     gfx::Image blur_;
@@ -451,7 +704,6 @@ class MenuObjects {
     TitleTexts title_;
     TitleTexts categoriesTitle_;
     gfx::Text credit_;
-    gfx::Text based_;
     HintObjects hints_[Hints::most];
     ExplanationText explanation_;
     gfx::ButtonIcon categoryButtons_[2]; /* L1 and R1 */
@@ -501,7 +753,7 @@ bool MenuObjects::build() {
             return false;
         }
     }
-    if (!root_.addChild(menu_) || !buildBackground()) {
+    if (!root_.addChild(menu_) || !browser_.create(root_, textShadow_) || !buildBackground()) {
         log("[ol] gfx background failed");
         return false;
     }
@@ -536,8 +788,7 @@ bool MenuObjects::buildFront() {
         }
     }
     if (!marks_.create(menu_) || !gradient_.create() || !title_.create(menu_, textShadow_) ||
-        !categoriesTitle_.create(menu_, textShadow_) || !credit_.create(menu_, textShadow_) ||
-        !based_.create(menu_, textShadow_)) {
+        !categoriesTitle_.create(menu_, textShadow_) || !credit_.create(menu_, textShadow_)) {
         return false;
     }
     for (HintObjects &hint : hints_) {
@@ -846,7 +1097,13 @@ void MenuObjects::updateCategories(const Panel &page, const View &view, const Ro
     updateRows(categories_, painter, quiet, rows);
 }
 
+void MenuObjects::updateBrowser(const View &view) {
+    menu_.setVisible(false);
+    browser_.update(view.browser, view.theme);
+}
+
 void MenuObjects::updateMenu(const View &view) {
+    browser_.hide();
     const Theme &theme = view.theme;
     const List<const ViewRow> rows = {view.rows, view.rowCount};
     const Panel panel(theme, rows.size());
@@ -890,18 +1147,11 @@ void MenuObjects::updateMenu(const View &view) {
         box.height = panel.footer.bottom() - box.y;
         box.x += panel.scale * paddingLeft;
         box.width -= panel.scale * (paddingLeft + paddingRight);
-        const float lineHeight = box.height * 0.5F;
-        const Box first = {.x = box.x, .y = box.y, .width = box.width, .height = lineHeight};
-        const Box second = {.x = box.x, .y = box.y + lineHeight, .width = box.width, .height = lineHeight};
         credit_.place(
             Html(Align::Center, {.text = creditText, .size = size, .color = ixCreditText, .font = style.font}).text(),
-            textLine(first, size));
-        based_.place(
-            Html(Align::Center, {.text = basedText, .size = size, .color = ixCreditText, .font = style.font}).text(),
-            textLine(second, size));
+            textLine(box, size));
     } else {
         credit_.setVisible(false);
-        based_.setVisible(false);
     }
 
     if (interaction) {
@@ -990,8 +1240,12 @@ void renderMenu(const void *holder) {
         }
     }
     objects.updateOverlay(view.overlay);
-    if (!view.menuOpen || !loaded || isGamePaused()) {
+    if (!view.menuOpen || (!loaded && !view.browser.open) || isGamePaused()) {
         objects.hideMenu();
+        return;
+    }
+    if (view.browser.open) {
+        objects.updateBrowser(view);
         return;
     }
     objects.updateMenu(view);

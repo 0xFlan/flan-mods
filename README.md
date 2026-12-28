@@ -19,13 +19,18 @@ console). The menu also carries upstream offsets for `01.002.001`.
   typed game actions through the frozen `rs_api` v1.0 table. See
   [`docs/contracts/RS-DECLMOD.md`](docs/contracts/RS-DECLMOD.md) and
   [`examples/mods/demo_trainer.json`](examples/mods/demo_trainer.json).
-- **Flan PC Mods (`pcmods/`)** — companion payload for PC `.asi`/`.dll` mods,
-  built on the GPL-3.0 VIModLoader beta 0.33 fork by flashierpeak. It runs
-  the mods VIModLoader supports (Kerosene, Homestead, Fight Club VI, VISE,
-  SuperGTA, VI Emotes, Real Vehicles Pack) on 01.003.001 (FW 14.42) and
-  01.002.001, with a browser mods page and Real Vehicles conversion. It is
-  a separate ELF: use it instead of the Flan Mods trainer, not together. See
-  [`pcmods/README.md`](pcmods/README.md).
+- **PC Mod Converter (`rs-pcmod`)** — host-side universal converter for PC
+  mods. `tools/pcmod/` (Python 3.11, stdlib only) reads a PC mod folder with
+  `.asi`/`.dll` x64 PE modules plus data, script, plugin and vehicle-pack
+  files, and writes one deterministic `rs-pcmod/1` `.pcm` package. It checks
+  bounds, relocations, imports, exports, TLS metadata and W^X safety, and
+  never executes mod code. A C++17 runtime core in `pcm/runtime/` parses and
+  validates packages, maps images with a W^X policy, applies relocations and
+  binds imports through a host resolver. The runtime core is host-tested
+  only and is not linked into the console payload yet. See
+  [`tools/pcmod/README.md`](tools/pcmod/README.md),
+  [`pcm/runtime/README.md`](pcm/runtime/README.md) and
+  [`docs/contracts/RS-PCMOD.md`](docs/contracts/RS-PCMOD.md).
 - **Safety model** — check-only payload first, one menu at a time, safe mode
   after an unclean exit, story mode only, no Online, no stock-file edits, no
   raw memory or native IDs exposed to mods. The loader uses only the existing
@@ -43,27 +48,24 @@ console). The menu also carries upstream offsets for `01.002.001`.
 - Earlier menu builds loaded on the console and opened with L1 + R3; an
   earlier build also exited cleanly. The current build with the dynamic Mods
   page and declarative loader has **not** been sent to the console yet.
-- **Flan PC Mods** (`pcmods/`) is the PC `.asi`/`.dll` mod companion payload,
-  built on the VIModLoader beta 0.33 fork (GPL-3.0). It builds offline from a
-  clean checkout (LLVM 20+, `sdk-nxg`). Local changes: build fixes, English
-  loader-side log lines, and a probable fix for the "game code is protected /
-  version not supported" notice on some 01.003.001 FW 14.42 consoles. It has **not
-  been sent to a console yet**; upstream beta 0.33 was tested by its author.
-  PC mods such as Kerosene, Homestead, Fight Club VI, SuperGTA, VI Emotes
-  and the Real Vehicles Pack run through this payload, not through the native
-  trainer ELF. Use one payload at a time.
+- **PC Mod Converter** (`tools/pcmod/` + `pcm/runtime/`) passes its offline
+  test suites: Python converter tests, C++17 runtime support, package and
+  loader tests, and mutation fuzz tests. It has **not** been integrated into
+  the console payload and has **not** been tested on a console. The console
+  loader and its kernel-write path are unchanged. Converted packages cannot
+  run in-game yet; Win32, ViceHook and VISE runtime shims are not built.
 
 ## Requirements
 
 - Jailbroken PS5 with GTA VI `PPSA01547 01.003.001` (FW 14.42 tested) in
   story mode.
 - Payload delivery: `elfldr` (port 9021) or `pldmgr` (port 8084).
-- Host build: Python 3.11+, clang/clang++ with C++20, GNU make, and for
-  console ELFs the pinned `ps5-payload-sdk`/`sdk-nxg` commit
-  `9633e3d991c6862b1ce15e39fa52d152cd5ec266` (Flan PC Mods needs an SDK from
-  18 December 2026 or later). Built ELFs are not committed.
-- Flan PC Mods build host: Git, curl, unzip, shasum, Python 3, LLVM/clang with
-  `llvm-config`, a matching `ld.lld`, `llvm-nm` and `llvm-readelf`.
+- Host build: Python 3.11+, clang/clang++ (C++20 for the menu base and RS
+  layer, C++17 for the runtime core), GNU make, and for console ELFs the
+  pinned `ps5-payload-sdk`/`sdk-nxg` commit
+  `9633e3d991c6862b1ce15e39fa52d152cd5ec266`. Built ELFs are not committed.
+- PC Mod Converter: Python 3.11+ (stdlib only) and a C++17 host compiler for
+  the runtime core tests. No network access or SDK is needed.
 
 ## Build and test
 
@@ -79,25 +81,20 @@ PATH="/opt/homebrew/opt/llvm/bin:$PATH" make -C vendor/olbase \
   PY=python3.11 LLVM_CONFIG=/opt/homebrew/opt/llvm/bin/llvm-config \
   -j4 release check-only
 
-# Other host test runners (mod tools, loader host tests, contracts)
+# Other host test runners (mod tools, loader host tests, contracts,
+# PC mod converter and runtime core)
 CXX=clang++ tests/loader_host/run_tests.sh
 CXX=clang++ tests/rs_host/run_tests.sh
 (cd tools/rsmod && python3.11 -m unittest discover -s tests -p 'test_*.py' -v)
-
-# Flan PC Mods (companion payload, PC .asi/.dll mods)
-cd pcmods
-./dependencies.sh
-make PS5_PAYLOAD_SDK=/path/to/ps5-payload-sdk
+./tools/pcmod/run_tests.sh
+./tests/pcm_runtime/run_tests.sh
 ```
 
 Outputs:
 
 - Release menu: `build/flan/release/RetailStackMenu-v0.1.0-rs-unknown.elf`
 - Check-only: `build/flan/release/RetailStack-check.elf`
-- Flan PC Mods: `pcmods/out/consola/vimodloader/VImodloader-beta-0.33.elf`
-  (offline build 2026-12-28: 4,588,984 bytes, SHA-256
-  `d6a5041e01642dcccd79c604afdfce64a25d92788c028c784d6be0fa02a47a2d`;
-  toolchain-dependent and not console-tested)
+- PC Mod Converter: `.pcm` packages written by `rs-pcmod` (not committed).
 
 ## Install and run
 
@@ -122,6 +119,21 @@ Copy a valid `<id>.json` to `/data/rs/mods/<id>.json` on the console
 GTA VI or resend the payload. Open **Flan Mods → Mods → <mod name>** to use
 its toggle, number, choice, action and info rows.
 
+### Convert a PC mod
+
+```sh
+python3.11 tools/pcmod/rs-pcmod convert /path/to/mod --out mod.pcm
+python3.11 tools/pcmod/rs-pcmod verify mod.pcm
+python3.11 tools/pcmod/rs-pcmod inspect /path/to/mod
+python3.11 tools/pcmod/rs-pcmod report mod.pcm
+```
+
+`convert` exits `0` when every image is loadable, `3` when the package is
+written but has compatibility gaps (for example an unknown import), and `2`
+on a structural error or with `--strict`. Exit codes `1` and `4` mean usage
+error and I/O error. Converted packages are not loadable in-game yet; this
+tool and its runtime core prepare and verify them offline.
+
 ## Repository layout
 
 ```
@@ -134,45 +146,26 @@ docs/contracts/            API, format and rs-mod-decl/1 contracts
 examples/mods/             example declarative mod
 tools/rsmod/               rs-mod-decl validator and .rsmod tools
 tools/rs_archive/          archive reader/writer research tools
-pcmods/                    Flan PC Mods: VIModLoader fork for PC .asi/.dll mods
+tools/pcmod/               rs-pcmod: universal PC mod converter (Python, MIT)
+pcm/runtime/               C++17 runtime core for rs-pcmod/1 packages (MIT)
+tests/pcm_runtime/         runtime core host tests and fixtures
 xom/                       GPL console payload sources and vendored trees
 tests/                     host test runners (no console needed)
 ```
 
 ## Credits
 
-This project builds on the work of these open-source mod menus and projects:
+Created and maintained by **github.com/0xFlan**.
 
-- **OpenLeonidaMenu / LeonidaPro PR #8** by **James St-Pierre** (MIT) — the
-  loader/core/menu base vendored under `vendor/olbase/`. Flan Mods is a
-  modified RetailStack build on that base.
-- **LeonidaX** by **a0yark** (MIT) — game tables and native IDs credited by
-  the upstream menu base.
-- **XS-GTA6-PS5** by **XyraL** — movement approach for super jump/run
-  (Physics-based edge trigger and velocity edit).
-- **VIModLoader** by **flashierpeak** (GPL-3.0) — the PC `.asi`/`.dll`
-  runtime in `pcmods/` (beta 0.33, commit `2c2552a`), modified as listed in
-  `pcmods/NOTICE.md`.
-- **ViceHook** by **Ethan Aldrich** (MIT) and **VISE** by **letilav0** (MIT)
-  — PC mod interfaces used by the `pcmods/` build; **GTA VI NativeDB** from
-  **ScriptHook VI** (CC BY 4.0) — native tables in `pcmods/`; **stb**,
-  **minimp3**, **Selawik** and **Gajraj One** — libraries and fonts for
-  `pcmods/`. Exact terms are in `pcmods/THIRD-PARTY.md`.
-- **ps5-payload-sdk / sdk-nxg**, **El Nino / elnino-autoloader**,
-  **elfldr** and **ps5-payload-manager** — console build toolchain and
-  payload-delivery components (see `THIRD_PARTY_NOTICES.md`).
-- **openrage** and **VI-VehicleMods** — public research references for GTA VI
-  RPF/archive formats; no code or assets copied.
-
-Full licenses, notices and the file-level license map are in
-[`LICENSE`](LICENSE), [`LICENSE-MATRIX.md`](LICENSE-MATRIX.md) and
+License texts and third-party notices for components used by this project
+are in [`LICENSE`](LICENSE), [`LICENSE-MATRIX.md`](LICENSE-MATRIX.md) and
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 ## License
 
-Original host-side code (host tools, SDK headers, docs, tests, examples) is
-MIT. Console payloads and `loader/`/`xom/` code built or linked with the GPL
-PS5 payload SDK are GPL-3.0-or-later. `pcmods/` (Flan PC Mods) is a
-GPL-3.0 fork of VIModLoader; see `pcmods/LICENSE`, `pcmods/THIRD-PARTY.md`
-and `pcmods/NOTICE.md`. This project is for single-player story mode only; do
-not use it in GTA Online.
+Original host-side code (host tools, SDK headers, docs, tests, examples,
+`tools/pcmod/` and `pcm/runtime/`) is MIT. Console payloads and
+`loader/`/`xom/` code built or linked with the GPL PS5 payload SDK are
+GPL-3.0-or-later. Required license texts and notices for vendored
+components are kept in the license and notice files listed above. This
+project is for single-player story mode only; do not use it in GTA Online.

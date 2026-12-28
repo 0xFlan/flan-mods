@@ -155,6 +155,7 @@ PCM_SHIM_ABI double shim_cos(double x) { return std::cos(x); }
 PCM_SHIM_ABI float shim_cosf(float x) { return std::cos(x); }
 PCM_SHIM_ABI double shim_exp(double x) { return std::exp(x); }
 PCM_SHIM_ABI float shim_expf(float x) { return std::exp(x); }
+PCM_SHIM_ABI float shim_exp2f(float x) { return std::exp2(x); }
 PCM_SHIM_ABI double shim_floor(double x) { return std::floor(x); }
 PCM_SHIM_ABI float shim_floorf(float x) { return std::floor(x); }
 PCM_SHIM_ABI double shim_fmod(double x, double y) { return std::fmod(x, y); }
@@ -169,6 +170,7 @@ PCM_SHIM_ABI float shim__hypotf(float x, float y) {
 }
 PCM_SHIM_ABI double shim_log(double x) { return std::log(x); }
 PCM_SHIM_ABI float shim_logf(float x) { return std::log(x); }
+PCM_SHIM_ABI float shim_log2f(float x) { return std::log2(x); }
 PCM_SHIM_ABI double shim_pow(double x, double y) { return std::pow(x, y); }
 PCM_SHIM_ABI float shim_powf(float x, float y) { return std::pow(x, y); }
 PCM_SHIM_ABI float shim_remainderf(float x, float y) {
@@ -262,6 +264,23 @@ PCM_SHIM_ABI int shim_seh_filter_dll(uint32_t code, void* dispatcher) {
 
 PCM_SHIM_ABI void shim_std_type_info_destroy_list(void*) {}
 
+// Exception handling cannot unwind converted frames in the shim. These
+// handlers report "continue search" and never throw.
+PCM_SHIM_ABI int32_t shim_c_specific_handler(void*, uint64_t, void*, void*) {
+  return 1;  // ExceptionContinueSearch
+}
+PCM_SHIM_ABI int32_t shim_cxx_frame_handler3(void*, uint64_t, void*, void*) {
+  return 1;
+}
+PCM_SHIM_ABI void shim_cxx_throw_exception(void* object, void* info) {
+  (void)object;
+  (void)info;
+  PcmShim* shim = pcm_shim_active();
+  if (shim != nullptr && shim->host.log != nullptr) {
+    shim->host.log(shim->host.ctx, "C++ exception ignored by pcm shim");
+  }
+}
+
 // A converted package runs inside the loader. exit/abort cannot end the
 // loader process, so they only stop the caller from continuing here.
 PCM_SHIM_ABI void shim_exit(int code) { (void)code; }
@@ -295,6 +314,9 @@ const PcmShimEntry kCrtEntries[] = {
     {"vcruntime140!memcmp", fn_addr(&shim_memcmp)},
     {"vcruntime140!__std_type_info_destroy_list",
      fn_addr(&shim_std_type_info_destroy_list)},
+    {"vcruntime140!__c_specific_handler", fn_addr(&shim_c_specific_handler)},
+    {"vcruntime140!__cxxframehandler3", fn_addr(&shim_cxx_frame_handler3)},
+    {"vcruntime140!_cxxthrowexception", fn_addr(&shim_cxx_throw_exception)},
     {"vcruntime140!_initterm", fn_addr(&shim_initterm)},
     {"vcruntime140!_initterm_e", fn_addr(&shim_initterm_e)},
     {"vcruntime140!_seh_filter_dll", fn_addr(&shim_seh_filter_dll)},
@@ -311,6 +333,7 @@ const PcmShimEntry kCrtEntries[] = {
     {"ucrtbase!cosf", fn_addr(&shim_cosf)},
     {"ucrtbase!exp", fn_addr(&shim_exp)},
     {"ucrtbase!expf", fn_addr(&shim_expf)},
+    {"ucrtbase!exp2f", fn_addr(&shim_exp2f)},
     {"ucrtbase!floor", fn_addr(&shim_floor)},
     {"ucrtbase!floorf", fn_addr(&shim_floorf)},
     {"ucrtbase!fmod", fn_addr(&shim_fmod)},
@@ -321,6 +344,7 @@ const PcmShimEntry kCrtEntries[] = {
     {"ucrtbase!_hypotf", fn_addr(&shim__hypotf)},
     {"ucrtbase!log", fn_addr(&shim_log)},
     {"ucrtbase!logf", fn_addr(&shim_logf)},
+    {"ucrtbase!log2f", fn_addr(&shim_log2f)},
     {"ucrtbase!pow", fn_addr(&shim_pow)},
     {"ucrtbase!powf", fn_addr(&shim_powf)},
     {"ucrtbase!rand", fn_addr(&shim_rand)},

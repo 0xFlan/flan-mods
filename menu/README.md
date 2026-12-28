@@ -15,7 +15,8 @@ output on a 960x540 RGB framebuffer. A preview PNG is written to
 | --- | --- |
 | `menu/rs_menu_mock.py` | model, input handling, renderer, font, PNG writer, CLI |
 | `menu/DRAW-CALLS.md` | base menu draw-call research + planned host renderer map |
-| `tests/menu/test_menu_mock.py` | 20 host unit tests (stdlib `unittest`) |
+| `tests/menu/test_menu_mock.py` | 25 host unit tests (stdlib `unittest`) |
+| `tests/menu/mod_catalog_sample.json` | local sample catalog for the mod browser |
 | `tests/menu/run_tests.sh` | test runner + preview PNG render |
 
 Python 3.11, standard library only (no PIL, no third-party packages).
@@ -88,6 +89,19 @@ Display rules checked by tests:
 | `safe-mode` | Phase A, safe mode on, raw mods/packs present but shown off, last incident set | Mods |
 | `assets` | Phase A, one active pack, L2/L3 unavailable | Assets |
 | `trainer` | Phase A, default Trainer items | Trainer |
+| `browser` | Phase B, paid, demo mod loaded, full-screen Mod Browser open | Mods > Browse mods |
+
+## Mod browser (host mock only)
+
+The `Browse mods` action opens a full-screen 960x540 browser with a header,
+filter bar (`ALL`, `INSTALLED`, `AVAILABLE`, `UNSUPPORTED`), scrollable
+catalog, detail panel, install/update/remove simulation, progress/error/empty
+states and footer controls. UP/DOWN moves, LEFT/RIGHT changes filter (same
+as L1/R1 inside the browser), ACCEPT opens details or runs the action, BACK
+returns from details then closes the browser to the Mods page. Safe mode
+blocks installs. The catalog is a local JSON sample; there is no network or
+file I/O in the mock. See `docs/MOD-BROWSER-PLAN.md` for the listing sources
+and the separate host-side installer (`tools/modbrowser/`).
 
 ## What this verifies
 

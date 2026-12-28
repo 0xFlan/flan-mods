@@ -49,17 +49,44 @@ bool make_key(char* out, size_t cap, const char* dll, const char* func) {
   return true;
 }
 
+struct TableSet {
+  const PcmShimEntry* entries;
+  size_t count;
+};
+
+TableSet tables[5];
+bool tables_loaded = false;
+void load_tables() {
+  if (tables_loaded) return;
+  size_t c = 0;
+  tables[0].entries = pcm_shim_crt_entries(&c);
+  tables[0].count = c;
+  tables[1].entries = pcm_shim_win32_entries(&c);
+  tables[1].count = c;
+  tables[2].entries = pcm_shim_win32_ext_entries(&c);
+  tables[2].count = c;
+  tables[3].entries = pcm_shim_file_entries(&c);
+  tables[3].count = c;
+  tables[4].entries = pcm_shim_gdiplus_entries(&c);
+  tables[4].count = c;
+  tables_loaded = true;
+}
+
+void* find_any(const char* key) {
+  load_tables();
+  for (const TableSet& t : tables) {
+    void* fn = find_in(t.entries, t.count, key);
+    if (fn != nullptr) return fn;
+  }
+  return nullptr;
+}
+
 // Look up one canonical lower-case key, then try documented DLL aliases.
 // Kernel and CRT functions have one table entry each.
 void* lookup_canonical(const char* key) {
-  size_t crt_count = 0;
-  size_t win_count = 0;
   size_t vh_count = 0;
-  const PcmShimEntry* crt = pcm_shim_crt_entries(&crt_count);
-  const PcmShimEntry* win = pcm_shim_win32_entries(&win_count);
   const PcmShimEntry* vh = pcm_shim_vicehook_entries(&vh_count);
-  void* fn = find_in(crt, crt_count, key);
-  if (fn == nullptr) fn = find_in(win, win_count, key);
+  void* fn = find_any(key);
   if (fn == nullptr) fn = find_in(vh, vh_count, key);
   if (fn != nullptr) return fn;
 
@@ -83,13 +110,16 @@ void* lookup_canonical(const char* key) {
              std::strncmp(key, "api-ms-win-crt-", 15) == 0) {
     aliases[alias_count++] = "ucrtbase";
     aliases[alias_count++] = "msvcrt";
+  } else if (dll_len > 22 &&
+             std::strncmp(key, "api-ms-win-core-synch-", 22) == 0) {
+    aliases[alias_count++] = "kernelbase";
+    aliases[alias_count++] = "kernel32";
   }
 
   char candidate[256];
   for (int i = 0; i < alias_count; ++i) {
     if (!make_key(candidate, sizeof(candidate), aliases[i], func)) continue;
-    fn = find_in(crt, crt_count, candidate);
-    if (fn == nullptr) fn = find_in(win, win_count, candidate);
+    fn = find_any(candidate);
     if (fn != nullptr) return fn;
   }
   return nullptr;
@@ -105,11 +135,21 @@ PcmShim* pcm_shim_active() {
 PcmShim* pcm_shim_init(PcmShim* shim, const PcmShimHost* host) {
   if (shim == nullptr) return nullptr;
   if (g_active != nullptr) {
-    if (g_active->initialized) pcm_shim_win32_cleanup(g_active);
+    if (g_active->initialized) {
+      pcm_shim_file_cleanup(g_active);
+      pcm_shim_win32_ext_cleanup(g_active);
+      pcm_shim_gdiplus_cleanup();
+      pcm_shim_win32_cleanup(g_active);
+    }
     g_active->initialized = false;
     g_active = nullptr;
   }
-  if (shim->initialized) pcm_shim_win32_cleanup(shim);
+  if (shim->initialized) {
+    pcm_shim_file_cleanup(shim);
+    pcm_shim_win32_ext_cleanup(shim);
+    pcm_shim_gdiplus_cleanup();
+    pcm_shim_win32_cleanup(shim);
+  }
   *shim = PcmShim{};
   if (host != nullptr) shim->host = *host;
   if (shim->host.module_path == nullptr) shim->host.module_path = "mods\\mod.asi";
@@ -130,7 +170,12 @@ PcmShim* pcm_shim_init(PcmShim* shim, const PcmShimHost* host) {
 
 void pcm_shim_shutdown(PcmShim* shim) {
   if (shim == nullptr) return;
-  if (shim->initialized) pcm_shim_win32_cleanup(shim);
+  if (shim->initialized) {
+    pcm_shim_file_cleanup(shim);
+    pcm_shim_win32_ext_cleanup(shim);
+    pcm_shim_gdiplus_cleanup();
+    pcm_shim_win32_cleanup(shim);
+  }
   shim->initialized = false;
   if (g_active == shim) g_active = nullptr;
 }
@@ -159,28 +204,24 @@ bool pcm_shim_has(const char* key) {
 }
 
 const char* pcm_shim_key(size_t index) {
-  size_t crt_count = 0;
-  size_t win_count = 0;
+  load_tables();
   size_t vh_count = 0;
-  const PcmShimEntry* crt = pcm_shim_crt_entries(&crt_count);
-  const PcmShimEntry* win = pcm_shim_win32_entries(&win_count);
   const PcmShimEntry* vh = pcm_shim_vicehook_entries(&vh_count);
-  if (index < crt_count) return crt[index].key;
-  index -= crt_count;
-  if (index < win_count) return win[index].key;
-  index -= win_count;
+  for (const TableSet& t : tables) {
+    if (index < t.count) return t.entries[index].key;
+    index -= t.count;
+  }
   if (index < vh_count) return vh[index].key;
   return nullptr;
 }
 
 size_t pcm_shim_count() {
-  size_t crt_count = 0;
-  size_t win_count = 0;
+  load_tables();
   size_t vh_count = 0;
-  pcm_shim_crt_entries(&crt_count);
-  pcm_shim_win32_entries(&win_count);
   pcm_shim_vicehook_entries(&vh_count);
-  return crt_count + win_count + vh_count;
+  size_t total = vh_count;
+  for (const TableSet& t : tables) total += t.count;
+  return total;
 }
 
 }  // namespace pcm

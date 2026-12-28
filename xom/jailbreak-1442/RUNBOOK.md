@@ -101,8 +101,12 @@ rollback backup at `retail-stack/console-state/pldmgr-before-rs-jb.json`,
 writes the config and `/data/pldmgr/autoload.txt`, and reads them back. It
 does not change slots or the old `/data/elnino_autoloader/` files.
 
-Expected sequence: `local/kstuff`, `!65000`, `repo/shadowmountplus@e8cce5d1`,
-`!60000`, `local/ftpsrv`.
+Expected sequence: `local/ftpsrv`, `local/kstuff`, `!10000`,
+`repo/shadowmountplus@e8cce5d1`.
+
+Do not launch a game or FPKG until at least 65 s after kstuff starts. Wait
+about 1 minute after ShadowMountPlus starts before opening homebrew apps or
+GTA VI.
 
 Stop if any hash or readback fails. Do not write config again.
 
@@ -117,8 +121,9 @@ Do not enable or open the new page in this run.
 
 Record the tap time in UTC and start the host wait. The wait checks pldmgr
 `/version` = `0.6.6`, all required processes, config, slots, and autoload
-`done` with `outcomes=sss`. Use a 180 s timeout because the proven autoload
-waits are 65 s + 60 s.
+`done` with `outcomes=sss`. Use a 180 s timeout to cover the El Nino chain and
+the short autoload list (5 s countdown, `ftpsrv`, `kstuff`, 10 s wait,
+`ShadowMountPlus`).
 
 ```sh
 $PY retail-stack/tools/rs_jb_bench.py wait-ready \
@@ -304,7 +309,9 @@ Then test one-tap offline cold boot:
 
 Pass: one tap after cold boot reaches pldmgr and the normal payload stack with
 no prompt for the PC, DNS, or a remote server. Do not claim zero-tap cold
-boot. One tap is still required at power-on.
+boot. One tap is still required at power-on. Do not launch a game or FPKG
+until at least 65 s after kstuff starts. Wait about 1 minute after
+ShadowMountPlus starts before opening homebrew apps or GTA VI.
 
 ## Session 5 — Rest Mode wake supervisor
 

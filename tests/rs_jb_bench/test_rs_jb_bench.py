@@ -79,14 +79,14 @@ def ready_responses():
             "successful": 3,
             "failed": 0,
             "skipped": 0,
-            "done": 5,
-            "total": 5,
+            "done": 3,
+            "total": 3,
         },
         "/get_config": {
             "AUTOLOAD_ENABLED": True,
             "AUTO_BROWSER_OPEN": False,
             "AUTOLOAD_DELAY": 5,
-            "AUTOLOAD_LIST": "local/kstuff,!65000,repo/shadowmountplus@e8cce5d1,!60000,local/ftpsrv",
+            "AUTOLOAD_LIST": rs.AUTOLOAD_LIST,
             "OTHER": "ignored",
         },
         "/list_payloads": {
@@ -145,8 +145,8 @@ class RsJbBenchTests(unittest.TestCase):
         self.assertEqual(result["autoload"]["state"], "done")
         self.assertEqual(result["autoload"]["outcomes"], "sss")
         self.assertEqual(result["autoload"]["successful"], 3)
-        self.assertEqual(result["autoload"]["done"], 5)
-        self.assertEqual(result["autoload"]["total"], 5)
+        self.assertEqual(result["autoload"]["done"], 3)
+        self.assertEqual(result["autoload"]["total"], 3)
         self.assertEqual(result["config"], {k: ready_responses()["/get_config"][k] for k in rs.CONFIG_KEYS})
         self.assertTrue(result["config_ok"])
         self.assertEqual(
@@ -188,7 +188,7 @@ class RsJbBenchTests(unittest.TestCase):
         responses = ready_responses()
         responses["/autoload_status"] = {
             "state": "done", "outcomes": "sss", "successful": 3, "failed": 0, "skipped": 0,
-            "done": 5, "total": 5,
+            "done": 3, "total": 3,
         }
         self.assertTrue(probe_for(responses)["ready"])
 
@@ -201,7 +201,7 @@ class RsJbBenchTests(unittest.TestCase):
         responses = ready_responses()
         responses["/autoload_status"] = {
             "state": "done", "outcomes": "sss", "successful": 3, "failed": 0, "skipped": 0,
-            "done": 4, "total": 5,
+            "done": 2, "total": 3,
         }
         self.assertFalse(probe_for(responses)["ready"])
 
@@ -514,7 +514,7 @@ class RsJbBenchTests(unittest.TestCase):
         self.assertIn("unexpected=eboot.bin", rs._human_wait(result))
 
     def test_default_wait_timeout_covers_configured_sequence(self):
-        self.assertEqual(rs.MIN_AUTOLOAD_SEQUENCE_S, 130.0)
+        self.assertEqual(rs.MIN_AUTOLOAD_SEQUENCE_S, 15.0)
         self.assertGreaterEqual(rs.DEFAULT_WAIT_TIMEOUT_S, rs.MIN_AUTOLOAD_SEQUENCE_S)
         self.assertEqual(rs.DEFAULT_WAIT_TIMEOUT_S, 180.0)
         args = rs.build_parser().parse_args(["wait-ready"])

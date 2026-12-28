@@ -26,8 +26,10 @@ this build yet. Follow `RUNBOOK.md` for the operator sessions.
 - The 14.42 offsets are inherited from 14.40 and marked `calibrated:false`.
   Several gadget entries are placeholders. The normal fast path does not use
   those placeholder entries.
-- The pldmgr autoload list keeps the proven 65 s + 60 s waits for the first
-  console tests. Readiness-based waits need console measurements first.
+- The pldmgr autoload list matches the operator's working manual order:
+  `ftpsrv`, `kstuff`, a 10 s wait, then `ShadowMountPlus`. Wait at least 65 s
+  after kstuff starts before launching a game or FPKG, and about 1 minute
+  after ShadowMountPlus before opening homebrew apps.
 - No claim is made for 14.42 kernel `.text` patching, retail XOM unlock,
   hypervisor control, PAID, `nptxo`, or zero-tap cold boot.
 - GTA VI mods and menus stay separate from this build.

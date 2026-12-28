@@ -323,15 +323,6 @@ PCM_SHIM_ABI char16_t* shim_GetCommandLineW() {
   return empty;
 }
 
-PCM_SHIM_ABI uint32_t shim_GetEnvironmentVariableW(const char16_t* name,
-                                                   char16_t* buffer,
-                                                   uint32_t size) {
-  (void)name;
-  if (buffer != nullptr && size > 0) buffer[0] = 0;
-  set_error(203);  // ERROR_ENVVAR_NOT_FOUND
-  return 0;
-}
-
 PCM_SHIM_ABI int32_t shim_ReadProcessMemory(void* process, const void* address,
                                             void* buffer, size_t size,
                                             size_t* read) {
@@ -996,6 +987,7 @@ PCM_SHIM_ABI int32_t shim_CloseHandle(void* handle) {
     set_error(6);
     return 0;
   }
+  if (pcm_shim_file_close(handle)) return 1;
   PcmShim* s = active();
   if (SyncObject* o = find_sync(s, handle)) {
     untrack_sync(s, handle);
@@ -1854,6 +1846,7 @@ PCM_SHIM_ABI uint32_t shim_MsgWaitForMultipleObjects(uint32_t count,
   return kWaitTimeout;
 }
 
+
 PCM_SHIM_ABI uint32_t shim_GetDpiForSystem() { return 96; }
 
 PCM_SHIM_ABI uint32_t shim_GetDpiForWindow(void* hwnd) {
@@ -1900,7 +1893,7 @@ PCM_SHIM_ABI int32_t shim_WaitMessage() { return 1; }
 // ---- gdi32 ---------------------------------------------------------------
 
 PCM_SHIM_ABI int32_t shim_DeleteObject(void* object) {
-  (void)object;
+  pcm_shim_region_delete(object);
   return 1;
 }
 
@@ -2204,8 +2197,6 @@ const PcmShimEntry kWin32Entries[] = {
     {"kernel32!createthread", fn_addr(&shim_CreateThread)},
     {"kernel32!getcommandlinea", fn_addr(&shim_GetCommandLineA)},
     {"kernel32!getcommandlinew", fn_addr(&shim_GetCommandLineW)},
-    {"kernel32!getenvironmentvariablew",
-     fn_addr(&shim_GetEnvironmentVariableW)},
     {"kernel32!readprocessmemory", fn_addr(&shim_ReadProcessMemory)},
     {"kernel32!writeprocessmemory", fn_addr(&shim_WriteProcessMemory)},
     {"kernel32!createtoolhelp32snapshot",
@@ -2307,6 +2298,11 @@ const PcmShimEntry kWin32Entries[] = {
 };
 
 }  // namespace
+
+uint32_t pcm_shim_wait_objects(uint32_t count, void* const* handles,
+                                int32_t wait_all, uint32_t ms) {
+  return shim_WaitForMultipleObjects(count, handles, wait_all, ms);
+}
 
 const PcmShimEntry* pcm_shim_win32_entries(size_t* count) {
   if (count != nullptr) {

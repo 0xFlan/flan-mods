@@ -1,0 +1,25 @@
+{
+  "schema": "rs-modbrowser-catalog/1",
+  "allowed_origins": [
+    "https://example.com"
+  ],
+  "limits": {
+    "max_download_bytes": 536870912,
+    "timeout_seconds": 60,
+    "max_entries": 64
+  },
+  "mods": [
+    {
+      "id": "demo_trainer",
+      "name": "Demo Trainer",
+      "version": "1.0.0",
+      "author": "RetailStack",
+      "summary": "Example declarative mod entry for the mod browser catalog.",
+      "kind": "decl",
+      "url": "https://example.com/mods/demo_trainer.json",
+      "size": 1766,
+      "sha256": "c4e40ce9b1c3d309eb4b1c37f20579b9b77899a6fbedd30610afeea54b1291bc",
+      "source_page": "https://example.com/mods/demo_trainer"
+    }
+  ]
+}

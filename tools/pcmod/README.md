@@ -202,12 +202,12 @@ limits:
 ## What it does not do yet
 
 - No console loader integration and no execution of converted images.
-- The Win32 and ViceHook shim layer is only a host-tested starter in
-  [`pcm/shim/`](../../pcm/shim/README.md). It has no file APIs yet and does not
-  implement the gaps listed in the compatibility report. A package only
-  records which API keys each image needs. The compatibility database says
-  which keys are planned or known from the API surface audit, not that a shim
-  exists now.
+- The Win32, CRT, GDI+ and ViceHook shim layer in
+  [`pcm/shim/`](../../pcm/shim/README.md) covers 513 keys, including the host
+  filesystem callbacks and the Kerosene/Homestead gap keys. It is host-tested
+  only and is not linked into the console loader. Both real mods convert with
+  exit 0 and map with every import bound on the host, but no converted code
+  has run in-game or on a console.
 - Nested `.asi` / `.dll` files (for example under `VISE/plugins/`) are not
   converted as images; they are packed as `plugin` files.
 - Zip archives are not unpacked; `.zip` files are packed as assets.

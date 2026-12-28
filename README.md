@@ -31,6 +31,17 @@ console). The menu also carries upstream offsets for `01.002.001`.
   [`tools/pcmod/README.md`](tools/pcmod/README.md),
   [`pcm/runtime/README.md`](pcm/runtime/README.md) and
   [`docs/contracts/RS-PCMOD.md`](docs/contracts/RS-PCMOD.md).
+- **Mod browser (host stage 1)** — `menu/rs_menu_mock.py` renders a
+  full-screen 960x540 browser (catalog list, filters, detail panel, progress
+  and error states). `tools/modbrowser/rs-modbrowser` validates a catalog,
+  downloads listed `.json`/`.pcm`/`.rsmod` files over allowlisted HTTPS with
+  size and SHA-256 checks, validates them offline and installs them
+  atomically into a local staging folder. The console menu and loader do not
+  have the browser yet and no mod code is executed. Listing sources, layout
+  and the staged install flow are in
+  [`docs/MOD-BROWSER-PLAN.md`](docs/MOD-BROWSER-PLAN.md);
+  Payload Manager listing steps are in
+  [`docs/PAYLOAD-MANAGER-LISTING.md`](docs/PAYLOAD-MANAGER-LISTING.md).
 - **Safety model** — check-only payload first, one menu at a time, safe mode
   after an unclean exit, story mode only, no Online, no stock-file edits, no
   raw memory or native IDs exposed to mods. The loader uses only the existing
@@ -53,7 +64,16 @@ console). The menu also carries upstream offsets for `01.002.001`.
   loader tests, and mutation fuzz tests. It has **not** been integrated into
   the console payload and has **not** been tested on a console. The console
   loader and its kernel-write path are unchanged. Converted packages cannot
-  run in-game yet; Win32, ViceHook and VISE runtime shims are not built.
+  run in-game yet. A host-tested Win32, CRT, GDI+ and ViceHook shim is in
+  `pcm/shim/` (513 keys, host filesystem callbacks, Kerosene/Homestead gaps
+  covered). It is not linked into the console payload, and the VISE runtime
+  shim is not built.
+- **Mod browser host tools** pass their offline tests: 25 menu mock tests
+  (including the full-screen browser) and 17 `rs-modbrowser` catalog and
+  installer tests. Kerosene v0.15.0-alpha and Homestead v0.5.3 archives match
+  upstream checksums, convert with exit 0 and map under the host shim with
+  ASan/UBSan. They do not run in-game yet. Real Vehicles Pack is not local
+  and stays unsupported.
 
 ## Requirements
 
@@ -88,6 +108,8 @@ CXX=clang++ tests/rs_host/run_tests.sh
 (cd tools/rsmod && python3.11 -m unittest discover -s tests -p 'test_*.py' -v)
 ./tools/pcmod/run_tests.sh
 ./tests/pcm_runtime/run_tests.sh
+./tests/menu/run_tests.sh
+./tools/modbrowser/run_tests.sh
 ```
 
 Outputs:
@@ -132,7 +154,8 @@ python3.11 tools/pcmod/rs-pcmod report mod.pcm
 written but has compatibility gaps (for example an unknown import), and `2`
 on a structural error or with `--strict`. Exit codes `1` and `4` mean usage
 error and I/O error. Converted packages are not loadable in-game yet; this
-tool and its runtime core prepare and verify them offline.
+tool, its runtime core and the host-tested shim in `pcm/shim/` prepare and
+verify them offline.
 
 ## Repository layout
 
@@ -147,8 +170,11 @@ examples/mods/             example declarative mod
 tools/rsmod/               rs-mod-decl validator and .rsmod tools
 tools/rs_archive/          archive reader/writer research tools
 tools/pcmod/               rs-pcmod: universal PC mod converter (Python, MIT)
+tools/modbrowser/          host-side mod catalog validator and verified installer
 pcm/runtime/               C++17 runtime core for rs-pcmod/1 packages (MIT)
+pcm/shim/                  Win32/CRT/GDI+/ViceHook shim + host filesystem (MIT)
 tests/pcm_runtime/         runtime core host tests and fixtures
+tests/pcm_shim/            shim host tests, fixture generator and key check
 xom/                       GPL console payload sources and vendored trees
 tests/                     host test runners (no console needed)
 ```

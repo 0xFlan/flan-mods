@@ -1,0 +1,61 @@
+{
+  "mods": [
+    {
+      "id": "kerosene",
+      "name": "Kerosene",
+      "author": "ACDevkit",
+      "version": "0.15.0-alpha",
+      "kind": "pcm",
+      "size_bytes": 26818923,
+      "state": "available",
+      "summary": "MIT. PC menu mod; local .pcm needs the console runtime.",
+      "source": "github:ACDevkit/Kerosene"
+    },
+    {
+      "id": "homestead",
+      "name": "Homestead",
+      "author": "seven",
+      "version": "0.5.3",
+      "kind": "pcm",
+      "size_bytes": 99295435,
+      "state": "available",
+      "summary": "Link-only licence. PC home mod; local .pcm needs the console runtime.",
+      "source": "gtahub:seven/homestead"
+    },
+    {
+      "id": "real-vehicles-pack",
+      "name": "Real Vehicles Pack",
+      "author": "Politohh",
+      "version": "1.0.0-wip",
+      "kind": "vehicle_pack",
+      "size_bytes": 3710220096,
+      "state": "unsupported",
+      "summary": "No licence. PC Xbox archive overlay; needs a PS5 repack.",
+      "source": "github:Politohh/gta6-real-vehicles-pack"
+    },
+    {
+      "id": "demo-trainer",
+      "name": "Demo Trainer",
+      "author": "Flan",
+      "version": "1.0.0",
+      "kind": "decl",
+      "size_bytes": 2048,
+      "state": "installed",
+      "installed_version": "1.0.0",
+      "summary": "Declarative JSON mod sample.",
+      "source": "local:examples/mods/demo_trainer.json"
+    },
+    {
+      "id": "sample-decl-patch",
+      "name": "Sample Decl Patch",
+      "author": "Community",
+      "version": "1.1.0",
+      "kind": "decl",
+      "size_bytes": 4096,
+      "state": "update",
+      "installed_version": "1.0.0",
+      "summary": "Sample update entry for the mock browser.",
+      "source": "sample://decl-patch"
+    }
+  ]
+}

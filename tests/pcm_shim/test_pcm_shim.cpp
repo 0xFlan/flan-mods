@@ -2,18 +2,22 @@
 // resolver). No converted code is executed; all calls go to shim functions
 // located through pcm_shim_resolve or GetProcAddress(vicehook, ...).
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "pcm_loader.hpp"
 #include "pcm_package.hpp"
 #include "pcm_shim.hpp"
 #include "pcm_status.hpp"
+#include "mem_fs.hpp"
 
 namespace {
 
@@ -86,7 +90,7 @@ void PCM_SHIM_ABI test_event_handler(const char* name, const char* json,
   h->json = json != nullptr ? json : "";
 }
 
-struct HostState {
+struct HostState : memfs::State {
   int log_calls = 0;
   std::string last_log;
   uint64_t ticks = 1000;
@@ -148,9 +152,18 @@ struct HostState {
   int32_t win_bottom = 240;
   int32_t cursor_x = 100;
   int32_t cursor_y = 200;
+  int random_calls = 0;
+  uint8_t random_byte = 0xAB;
 };
 
 HostState* hs(void* ctx) { return static_cast<HostState*>(ctx); }
+
+int host_random(void* ctx, void* out, size_t len) {
+  HostState* s = hs(ctx);
+  ++s->random_calls;
+  if (out != nullptr) std::memset(out, s->random_byte, len);
+  return 1;
+}
 
 void host_log(void* ctx, const char* text) {
   HostState* h = hs(ctx);
@@ -351,6 +364,7 @@ int host_spawn(void* ctx, int kind, uint64_t model, float x, float y, float z,
 PcmShimHost make_host(HostState* st) {
   PcmShimHost host;
   host.ctx = st;
+  host.fs.ctx = static_cast<memfs::State*>(st);
   host.log = &host_log;
   host.ticks_ms = &host_ticks;
   host.performance_counter = &host_perf;
@@ -380,6 +394,23 @@ PcmShimHost make_host(HostState* st) {
   host.event_unsubscribe = &host_event_unsubscribe;
   host.event_emit = &host_event_emit;
   host.spawn_entity = &host_spawn;
+  host.random_bytes = &host_random;
+  host.fs.open = &memfs::fs_open;
+  host.fs.read = &memfs::fs_read;
+  host.fs.write = &memfs::fs_write;
+  host.fs.size = &memfs::fs_size;
+  host.fs.resize = &memfs::fs_resize;
+  host.fs.flush = &memfs::fs_flush;
+  host.fs.close = &memfs::fs_close;
+  host.fs.stat = &memfs::fs_stat;
+  host.fs.mkdir = &memfs::fs_mkdir;
+  host.fs.rename = &memfs::fs_rename;
+  host.fs.remove = &memfs::fs_remove;
+  host.fs.set_times = &memfs::fs_set_times;
+  host.fs.find_first = &memfs::fs_find_first;
+  host.fs.find_next = &memfs::fs_find_next;
+  host.fs.find_close = &memfs::fs_find_close;
+  host.fs.current_dir = &memfs::fs_current_dir;
   return host;
 }
 
@@ -652,12 +683,13 @@ void test_table_and_resolver(PcmShim* shim) {
   CHECK_STATUS(pcm::pcm_shim_resolve(shim, "kernel32!TotallyFakeApi", &addr),
                PcmStatus::UnknownImport);
   CHECK(addr == 0);
-  CHECK_STATUS(pcm::pcm_shim_resolve(shim, "kernel32!Thread32First", &addr),
+  CHECK_STATUS(pcm::pcm_shim_resolve(shim, "kernel32!CreatePipe", &addr),
                PcmStatus::UnknownImport);
-  CHECK_STATUS(pcm::pcm_shim_resolve(shim, "api-ms-win-crt-math-l1-1-0!exp2f",
+  CHECK_STATUS(pcm::pcm_shim_resolve(shim, "api-ms-win-crt-math-l1-1-0!sin2f",
                                      &addr),
                PcmStatus::UnknownImport);
-  CHECK_STATUS(pcm::pcm_shim_resolve(shim, "kernelbase!RtlCaptureContext", &addr),
+  CHECK_STATUS(pcm::pcm_shim_resolve(shim, "kernelbase!TotallyFakeBaseApi",
+                                     &addr),
                PcmStatus::UnknownImport);
   CHECK_STATUS(pcm::pcm_shim_resolve(shim, "vicehook!Nope", &addr),
                PcmStatus::UnknownImport);

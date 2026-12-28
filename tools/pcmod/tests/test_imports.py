@@ -147,9 +147,30 @@ class ClassifyTests(unittest.TestCase):
 
     def test_absent_groups_are_uncovered(self) -> None:
         # compat_db marks stub-only names with a "*.absent" group.
-        self.assertEqual(imports.lookup_group("kernel32!AreFileApisANSI"), "win32.absent")
-        self.assertEqual(imports.classify_key("kernel32!AreFileApisANSI"), ("", False))
-        self.assertFalse(imports.is_known_import("kernel32.dll", "AreFileApisANSI"))
+        self.assertEqual(imports.lookup_group("kernel32!CreatePipe"), "win32.absent")
+        self.assertEqual(imports.classify_key("kernel32!CreatePipe"), ("", False))
+        self.assertFalse(imports.is_known_import("kernel32.dll", "CreatePipe"))
+
+    def test_implemented_gap_names_are_covered(self) -> None:
+        cases = {
+            "kernel32!AreFileApisANSI": "win32.file",
+            "kernel32!WriteConsoleW": "win32.console",
+            "api-ms-win-crt-math-l1-1-0!exp2f": "crt.math",
+            "api-ms-win-core-synch-l1-2-0!WaitOnAddress": "win32.sync",
+            "bcryptprimitives!ProcessPrng": "win32.crypto",
+            "combase!CoTaskMemFree": "win32.memory",
+            "gdiplus!GdipSaveImageToFile": "gdiplus",
+            "user32!MsgWaitForMultipleObjectsEx": "win32.ui",
+            "winhttp!WinHttpOpen": "win32.net",
+            "hid!HidD_GetHidGuid": "win32.device",
+            "setupapi!SetupDiGetClassDevsW": "win32.device",
+            "advapi32!RegCloseKey": "win32.registry",
+        }
+        for key, expected_group in cases.items():
+            with self.subTest(key=key):
+                group, covered = imports.classify_key(key)
+                self.assertTrue(covered)
+                self.assertEqual(group, expected_group)
 
     def test_group_supported(self) -> None:
         self.assertFalse(imports.group_supported(""))

@@ -39,9 +39,13 @@ REQUIRED_PROCESSES = (
 UNEXPECTED_PROCESSES = ("eboot.bin",)
 AUTOLOAD_OUTCOMES = "sss"
 AUTOLOAD_PAYLOAD_COUNT = 3
-AUTOLOAD_SEQUENCE_LENGTH = 5
 AUTOLOAD_DELAY = 5
-AUTOLOAD_LIST = "local/kstuff,!65000,repo/shadowmountplus@e8cce5d1,!60000,local/ftpsrv"
+AUTOLOAD_LIST = "local/ftpsrv,local/kstuff,!10000,repo/shadowmountplus@e8cce5d1"
+# pldmgr /autoload_status done/total count payload entries only; `!<ms>` waits
+# are not counted in done/total (entry_index covers every list entry).
+AUTOLOAD_SEQUENCE_LENGTH = sum(
+    1 for part in AUTOLOAD_LIST.split(",") if part and not part.startswith("!")
+)
 
 
 def _autoload_min_sequence_seconds(list_value: str = AUTOLOAD_LIST) -> float:

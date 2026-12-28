@@ -281,15 +281,15 @@ class ImageImportTests(ImageTestBase):
         self.assertIn("UNKNOWN_IMPORT: kernel32!TotallyFakeApi", converted.warnings)
 
     def test_stub_only_absent_import_is_uncovered(self) -> None:
-        # CancelIoEx exists in compat_db.json only as a stub (.absent group).
-        data = build_pe(imports=[("kernel32.dll", ["CancelIoEx"])])
+        # CreatePipe exists in compat_db.json only as a stub (.absent group).
+        data = build_pe(imports=[("kernel32.dll", ["CreatePipe"])])
         converted = convert_pe_image("stub.asi", data)
         item = converted.imports[0]
-        self.assertEqual(item["key"], "kernel32!CancelIoEx")
+        self.assertEqual(item["key"], "kernel32!CreatePipe")
         self.assertEqual(item["group"], "")
         self.assertFalse(item["covered"])
         self.assertFalse(converted.flags["loadable"])
-        self.assertIn("UNKNOWN_IMPORT: kernel32!CancelIoEx", converted.warnings)
+        self.assertIn("UNKNOWN_IMPORT: kernel32!CreatePipe", converted.warnings)
 
     def test_ordinal_import_is_uncovered(self) -> None:
         data = build_pe(imports=[("kernel32.dll", ["#12"])])

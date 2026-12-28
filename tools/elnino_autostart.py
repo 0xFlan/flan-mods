@@ -10,8 +10,8 @@ Chain installed by `setup`:
     -> offline cached El Nino WebKit + kernel chain
     -> elfldr :9021 -> /data/elnino_autoloader/autoload.elf
     -> embedded pldmgr 0.6.6 :8084
-    -> pldmgr autoload: local/kstuff, !65000,
-       repo/shadowmountplus@e8cce5d1, !60000, local/ftpsrv
+    -> pldmgr autoload: local/ftpsrv, local/kstuff, !10000,
+       repo/shadowmountplus@e8cce5d1
 
 Run `status` first.  Read retail-stack/docs/AUTOSTART.md for the procedure,
 hashes, abort rules and rollback.
@@ -62,11 +62,10 @@ EXPECTED_APP_TITLE = "ElNino eymenhuda's Fork v1.0.7"
 EXPECTED_APP_DEEPLINK = "http://127.0.0.1:18183/app/index.html"
 
 AUTOLOAD_PARTS = (
-    "local/kstuff",
-    "!65000",
-    "repo/shadowmountplus@e8cce5d1",
-    "!60000",
     "local/ftpsrv",
+    "local/kstuff",
+    "!10000",
+    "repo/shadowmountplus@e8cce5d1",
 )
 AUTOLOAD_PAYLOAD_COUNT = 3
 AUTOLOAD_CSV = ",".join(AUTOLOAD_PARTS)
@@ -917,7 +916,8 @@ def cmd_setup(console: Console, args: argparse.Namespace) -> int:
     cmd_configure(console, args)
     info()
     info("Setup complete. Reboot the PS5 once, then launch the ElNino eymenhuda's Fork v1.0.7 tile.")
-    info("After launch, wait for the 5 s countdown and about 2 min 10 s of autoload.")
+    info("After launch, wait for the 5 s countdown and the short autoload sequence (about 15-20 s).")
+    info("Do not launch a game or FPKG until at least 65 s after kstuff starts.")
     info("Then run: elnino_autostart.py verify-boot")
     return 0
 
@@ -992,8 +992,9 @@ def cmd_verify_boot(console: Console, args: argparse.Namespace) -> int:
         )
     info(f"Autoloader files verified: {AUTOLOAD_PATH} sha256={state['autoload_sha256']}")
     info(f"App metadata verified: {state['param_title']!r}")
-    info("Result: one-tap autostart chain complete (kstuff, ShadowMountPlus, ftpsrv).")
+    info("Result: one-tap autostart chain complete (ftpsrv, kstuff, ShadowMountPlus).")
     info("Wait about 1 minute after ShadowMountPlus before opening homebrew apps or GTA VI.")
+    info("Do not launch a game or FPKG until at least 65 s after kstuff starts.")
     return 0
 
 

@@ -180,6 +180,11 @@ def lookup_group(key: str) -> str:
         for alias_name in ("ucrtbase.dll", "msvcrt.dll"):
             if alias_name in dlls and alias_name not in candidates:
                 candidates.append(alias_name)
+    # API-set synchronization forwarders resolve to kernelbase/kernel32.
+    if dll_part.startswith("api-ms-win-core-synch-"):
+        for alias_name in ("kernelbase.dll", "kernel32.dll"):
+            if alias_name in dlls and alias_name not in candidates:
+                candidates.append(alias_name)
 
     for candidate in candidates:
         group = dlls[candidate].get(func_lower)

@@ -56,16 +56,27 @@ keys), CRT (32), user32 (32), file (19) and winmm sound (7).
 
 ## Shim status after this change
 
-`pcm/shim/` now has a host-tested starter table with 320 keys that are all
-covered by `compat_db.json`: 78 CRT, 201 Win32 and 41 ViceHook keys. See
-`pcm/shim/README.md`.
+The 79 gap imports above are now implemented in `pcm/shim/` and covered by
+`compat_db.json`. The shim table has 513 keys, all covered: 83 CRT, 49 file,
+48 GDI+, 92 extended Win32 gap keys, 200 starter Win32 keys and 41 ViceHook
+keys. `api-ms-win-core-synch-*` imports resolve to the kernelbase/kernel32
+sync entries. See `pcm/shim/README.md`.
 
-- None of the 79 unknown imports above are in the shim table, so they still
-  return `UnknownImport` and stay reported as gaps.
-- `compat_db.json` coverage was not changed. A covered key only means the key
-  is known to the database; it does not mean the shim implements it yet.
-- Both mods also use many covered keys that the starter shim does not
-  implement yet (for example file APIs, gdiplus, exception/unwind APIs,
-  locale APIs and some sync calls). Mapping either package will fail at the
-  first import without a table entry.
-- No console loader integration and no console test.
+- `compat_db.json` now marks the gap keys as real groups (`win32.file`,
+  `win32.ui`, `win32.device`, `win32.net`, `win32.exception`, `win32.console`,
+  `win32.crypto`, `win32.memory`, `win32.registry`, `crt.math`, `gdiplus`,
+  `win32.sync`) and adds `kernelbase`, `winhttp.dll`, `hid.dll`,
+  `setupapi.dll`, `combase.dll` and `bcryptprimitives.dll` entries.
+- Both mods were re-converted offline with the updated database:
+  `kerosene.pcm` and `homestead.pcm` now write with **exit 0** and
+  `loadable: true` (0 unknown imports). `rs-pcmod verify` returns `ok` for
+  both.
+- A host-only `map_image` check with `pcm_shim_resolve` (no mod code run)
+  binds all imports: Kerosene 260 / 260, Homestead 237 / 237. Both images map
+  and unmap cleanly.
+- Host tests in `tests/pcm_shim/run_tests.sh` pass: 421 checks in
+  `test_pcm_shim`, 477 checks in `test_pcm_shim_fs` with a shared in-memory
+  host filesystem, and 513 table keys covered.
+- The shim is **not linked into the console loader** and there is **no console
+  test**. Converted packages still do not run in-game; actual Win32 behavior,
+  rendering, threading and file access on the console remain unverified.

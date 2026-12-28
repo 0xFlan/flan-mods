@@ -53,6 +53,15 @@ def select_in_page(mock: mm.RSMenuMock, item_id: str) -> mm.MenuItem:
     raise AssertionError(f"item {item_id!r} not found on page {mock.current_page.id}")
 
 
+def open_browser(state: mm.MenuState | None = None) -> mm.RSMenuMock:
+    mock = open_on("Mods", state)
+    select_in_page(mock, "mods-browse")
+    result = mock.handle(mm.InputFrame.of("ACCEPT"))
+    assert result.changed and mock.browser.open
+    assert "browser:open" in result.events
+    return mock
+
+
 def texts_of(mock: mm.RSMenuMock) -> list[str]:
     return mm.render_menu(mock).texts()
 
@@ -455,6 +464,257 @@ class StateAndTextTests(unittest.TestCase):
         last = mm.render_menu(mock)
         self.assertNotIn("Phase A - Lane A only; no game .text R/W", last.texts())
         self.assertIn("Logs", last.texts())
+
+
+class ModBrowserTests(unittest.TestCase):
+    def test_browser_opens_from_mods_and_renders_full_screen(self) -> None:
+        mock = open_on("Mods")
+        browse = select_in_page(mock, "mods-browse")
+        self.assertEqual(browse.kind, "action")
+        self.assertEqual(browse.label, "Browse mods")
+        self.assertFalse(mock.browser.open)
+        result = mock.handle(mm.InputFrame.of("ACCEPT"))
+        self.assertTrue(result.changed and result.consumed and not result.passthrough)
+        self.assertEqual(result.events, ("browser:open",))
+        self.assertTrue(mock.browser.open)
+        self.assertEqual((mock.browser.mode, mock.browser.filter_name, mock.browser.selected),
+                         ("list", "ALL", 0))
+        self.assertTrue(mock.is_open)
+        self.assertEqual(mock.current_page.id, "p-mods")
+
+        canvas = mm.render_menu(mock)
+        texts = canvas.texts()
+        for token in (
+            "RS MOD BROWSER", "CATALOG", "FILTER: ALL", "MOD DETAIL",
+            "Kerosene", "Homestead", "Real Vehicles Pack", "Demo Trainer",
+            "ACCEPT: OPEN DETAILS", "L1+R3 CLOSE MENU",
+        ):
+            self.assertIn(token, texts)
+        self.assertNotIn("RS Menu", texts)
+        self.assertTrue(all(t.isascii() for t in texts))
+        ops = {cmd[0] for cmd in canvas.commands}
+        self.assertTrue({"fill_rect", "outline_rect", "line", "text"} <= ops, ops)
+        # The browser consumes shoulder keys as filter changes, not tab changes.
+        result = mock.handle(mm.InputFrame.of("R1"))
+        self.assertEqual(mock.browser.filter_name, "INSTALLED")
+        self.assertEqual(mock.tab_index, 0)
+        self.assertIn("browser:filter:INSTALLED", result.events)
+        # BACK closes the browser to the Mods page and keeps the menu open.
+        result = mock.handle(mm.InputFrame.of("BACK"))
+        self.assertTrue(result.changed)
+        self.assertEqual(result.events, ("browser:close",))
+        self.assertFalse(mock.browser.open)
+        self.assertTrue(mock.is_open)
+        self.assertEqual(mock.current_tab_name, "Mods")
+        self.assertIn("RS Menu", texts_of(mock))
+        # Opening again and pressing the menu combo closes the menu and browser.
+        self.assertIn("browser:open", mock.handle(mm.InputFrame.of("ACCEPT")).events)
+        result = mock.handle(mm.InputFrame.of("L1", "R3"))
+        self.assertEqual(result.events, ("menu_closed",))
+        self.assertFalse(mock.is_open)
+        self.assertFalse(mock.browser.open)
+
+    def test_browser_scroll_filter_detail_and_back(self) -> None:
+        mock = open_browser()
+        # Only four rows fit in the list panel; the fifth starts below the window.
+        texts = texts_of(mock)
+        self.assertIn("Kerosene", texts)
+        self.assertIn("Demo Trainer", texts)
+        self.assertNotIn("Sample Decl Patch", texts)
+        for _ in range(4):
+            mock.handle(mm.InputFrame.of("DOWN"))
+        self.assertEqual(mock.browser.selected, 4)
+        texts = texts_of(mock)
+        self.assertIn("Sample Decl Patch", texts)
+        self.assertNotIn("Kerosene", texts)
+
+        result = mock.handle(mm.InputFrame.of("RIGHT"))
+        self.assertEqual(mock.browser.filter_name, "INSTALLED")
+        self.assertEqual(mock.browser.selected, 0)
+        self.assertIn("browser:filter:INSTALLED", result.events)
+        texts = texts_of(mock)
+        self.assertIn("Demo Trainer", texts)
+        self.assertIn("Sample Decl Patch", texts)
+        self.assertNotIn("Kerosene", texts)
+
+        mock.handle(mm.InputFrame.of("R1"))  # AVAILABLE
+        self.assertEqual(mock.browser.filter_name, "AVAILABLE")
+        texts = texts_of(mock)
+        self.assertIn("Kerosene", texts)
+        self.assertIn("Homestead", texts)
+        self.assertNotIn("Real Vehicles Pack", texts)
+
+        mock.handle(mm.InputFrame.of("RIGHT"))  # UNSUPPORTED
+        self.assertEqual(mock.browser.filter_name, "UNSUPPORTED")
+        texts = texts_of(mock)
+        self.assertIn("Real Vehicles Pack", texts)
+        self.assertNotIn("Demo Trainer", texts)
+        mock.handle(mm.InputFrame.of("LEFT"))  # AVAILABLE again
+        self.assertEqual(mock.browser.filter_name, "AVAILABLE")
+
+        result = mock.handle(mm.InputFrame.of("ACCEPT"))
+        self.assertTrue(result.changed)
+        self.assertEqual(result.events, ("browser:detail:kerosene",))
+        self.assertEqual(mock.browser.mode, "detail")
+        texts = texts_of(mock)
+        for token in (
+            "MOD DETAIL", "ACCEPT: INSTALL", "AUTHOR: ACDevkit", "KIND: pcm",
+            "STATE: AVAILABLE", "VERSION: 0.15.0-alpha",
+        ):
+            self.assertIn(token, texts)
+        self.assertTrue(any(t.startswith("SOURCE:") for t in texts))
+        self.assertTrue(any("PC menu mod" in t for t in texts))
+        self.assertTrue(all(t.isascii() for t in texts))
+
+        result = mock.handle(mm.InputFrame.of("BACK"))
+        self.assertEqual(result.events, ("browser:back:list",))
+        self.assertEqual(mock.browser.mode, "list")
+        self.assertTrue(mock.browser.open)
+        result = mock.handle(mm.InputFrame.of("BACK"))
+        self.assertEqual(result.events, ("browser:close",))
+        self.assertFalse(mock.browser.open)
+        self.assertTrue(mock.is_open)
+
+    def test_browser_actions_progress_error_empty_and_safe_mode(self) -> None:
+        mock = open_browser()
+        mock.handle(mm.InputFrame.of("ACCEPT"))  # open Kerosene details
+        result = mock.handle(mm.InputFrame.of("ACCEPT"))  # install
+        self.assertIn("browser:install:kerosene", result.events)
+        kerosene = mock.browser_selected_entry()
+        assert kerosene is not None
+        self.assertEqual((kerosene.state, kerosene.installed_version), ("installed", "0.15.0-alpha"))
+        self.assertEqual(mock.browser.progress, 1.0)
+        self.assertEqual(mock.browser.status, "Installed Kerosene 0.15.0-alpha")
+        self.assertEqual(mock.state.last_action_result, "Installed Kerosene 0.15.0-alpha")
+        self.assertEqual(mock.state.last_action_item, "browser:kerosene")
+        self.assertIn("browser:kerosene: Installed Kerosene 0.15.0-alpha", mock.state.action_log[-1])
+        texts = texts_of(mock)
+        self.assertTrue(any(t.startswith("100%  Installed Kerosene 0.15.0") for t in texts))
+        self.assertIn("ACCEPT: REMOVE", texts)
+
+        # Intermediate progress is rendered with a percentage and label.
+        mock.browser.progress = 0.5
+        mock.browser.status = "Downloading Kerosene"
+        texts = texts_of(mock)
+        self.assertIn("50%  Downloading Kerosene", texts)
+
+        # Installed entries can be removed.
+        result = mock.handle(mm.InputFrame.of("ACCEPT"))
+        self.assertIn("browser:remove:kerosene", result.events)
+        self.assertEqual((kerosene.state, kerosene.installed_version), ("available", ""))
+        self.assertEqual(mock.browser.status, "Removed Kerosene")
+        self.assertIn("ACCEPT: INSTALL", texts_of(mock))
+
+        # Updates run from the INSTALLED filter and keep the new version.
+        mock.handle(mm.InputFrame.of("BACK"))  # list
+        mock.handle(mm.InputFrame.of("RIGHT"))  # INSTALLED filter
+        self.assertEqual(mock.browser.filter_name, "INSTALLED")
+        mock.handle(mm.InputFrame.of("DOWN"))  # Sample Decl Patch
+        mock.handle(mm.InputFrame.of("ACCEPT"))  # details
+        result = mock.handle(mm.InputFrame.of("ACCEPT"))  # update
+        self.assertIn("browser:update:sample-decl-patch", result.events)
+        patch = mock.browser_selected_entry()
+        assert patch is not None
+        self.assertEqual((patch.state, patch.installed_version), ("installed", "1.1.0"))
+        self.assertEqual(mock.browser.status, "Updated Sample Decl Patch 1.0.0 -> 1.1.0")
+
+        # Unsupported entries enter the error state without changing state.
+        mock.handle(mm.InputFrame.of("BACK"))  # list
+        mock.handle(mm.InputFrame.of("RIGHT"))  # AVAILABLE
+        mock.handle(mm.InputFrame.of("RIGHT"))  # UNSUPPORTED
+        mock.handle(mm.InputFrame.of("ACCEPT"))  # details
+        result = mock.handle(mm.InputFrame.of("ACCEPT"))  # unsupported action
+        self.assertIn("browser:unsupported:real-vehicles-pack", result.events)
+        vehicles = mock.browser_selected_entry()
+        assert vehicles is not None
+        self.assertEqual(vehicles.state, "unsupported")
+        self.assertEqual(mock.browser.error, "vehicle_pack mods are not supported yet")
+        self.assertIsNone(mock.browser.progress)
+        self.assertIn("ERROR: vehicle_pack mods are not supported yet", texts_of(mock))
+
+        # Empty catalog and empty filter result render clear empty states.
+        mock.browser.catalog.clear()
+        mock.browser.filter_name = "ALL"
+        mock.browser.mode = "list"
+        mock.browser.error = ""
+        mock.browser.progress = None
+        mock.browser.status = ""
+        mock.browser.selected = 0
+        texts = texts_of(mock)
+        self.assertIn("NO MODS MATCH FILTER", texts)
+        self.assertIn("NO SELECTION", texts)
+        result = mock.handle(mm.InputFrame.of("ACCEPT"))
+        self.assertEqual(result.events, ("browser:empty:noop",))
+        self.assertEqual(mock.browser.mode, "list")
+        self.assertIn("browser:empty:noop", mock.handle(mm.InputFrame.of("DOWN")).events)
+
+        # Safe mode blocks installs and shows the safe-mode badge.
+        safe = open_browser(mm.MenuState(safe_mode=True, loaded_mods=["x"], active_packs=["p"]))
+        texts = texts_of(safe)
+        self.assertIn("SAFE MODE", texts)
+        self.assertIn("RS MOD BROWSER", texts)
+        safe.handle(mm.InputFrame.of("ACCEPT"))  # details
+        result = safe.handle(mm.InputFrame.of("ACCEPT"))  # blocked
+        self.assertIn("browser:blocked:safe-mode", result.events)
+        self.assertEqual(safe.browser.error, "Safe mode: installs are off")
+        self.assertEqual(safe.browser_selected_entry().state, "available")
+        self.assertIn("ERROR: Safe mode: installs are off", texts_of(safe))
+
+    def test_browser_fixture_and_catalog_validation(self) -> None:
+        fixture = ROOT / "tests" / "menu" / "mod_catalog_sample.json"
+        entries = mm.load_mod_catalog(fixture)
+        self.assertEqual(entries, mm.default_mod_catalog())
+        self.assertEqual([e.state for e in entries],
+                         ["available", "available", "unsupported", "installed", "update"])
+        mock = mm.RSMenuMock(mm.MenuState(), catalog=entries)
+        mock.handle(mm.InputFrame.of("L1", "R3"))
+        select_in_page(mock, "mods-browse")
+        mock.handle(mm.InputFrame.of("ACCEPT"))
+        self.assertTrue(mock.browser.open)
+        self.assertIn("Kerosene", texts_of(mock))
+        self.assertEqual(mm.format_size(26818923), "25.6 MB")
+        self.assertEqual(mm.format_size(3710220096), "3.46 GB")
+        self.assertEqual(mm.format_size(2048), "2 KB")
+        self.assertEqual(mm.format_size(12), "12 B")
+        with self.assertRaises(ValueError):
+            mm.ModCatalogEntry(id="x", name="X", author="A", version="1",
+                               kind="decl", size_bytes=1, state="bogus")
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = pathlib.Path(tmp) / "bad.json"
+            bad.write_text(json.dumps({"mods": [{"id": "x", "name": "X", "author": "A",
+                                                  "version": "1", "kind": "decl", "size_bytes": 1,
+                                                  "state": "bogus"}]}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                mm.load_mod_catalog(bad)
+            bad.write_text("{\"mods\": \"not-a-list\"}", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                mm.load_mod_catalog(bad)
+            empty = pathlib.Path(tmp) / "empty.json"
+            empty.write_text("[]", encoding="utf-8")
+            self.assertEqual(mm.load_mod_catalog(empty), [])
+
+    def test_browser_cli_preview_png(self) -> None:
+        script = ROOT / "menu" / "rs_menu_mock.py"
+        preview = ROOT / "build" / "menu_mock" / "rs_mod_browser.png"
+        proc = subprocess.run(
+            [sys.executable, str(script), "--scenario", "browser", "--png", str(preview)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        summary = json.loads(proc.stdout)
+        self.assertEqual(summary["scenario"], "browser")
+        self.assertEqual(summary["tab"], "Mods")
+        self.assertEqual(summary["breadcrumb"], "Mods")
+        self.assertEqual(summary["browser"],
+                         {"open": True, "mode": "list", "filter": "ALL", "selected": 0})
+        self.assertEqual((summary["width"], summary["height"]), (960, 540))
+        self.assertEqual(len(summary["frame_sha256"]), 64)
+        self.assertEqual(summary["png"], str(preview))
+        self.assertTrue(preview.exists())
+        data = preview.read_bytes()
+        self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(struct.unpack(">II", data[16:24]), (960, 540))
+        self.assertGreater(len(data), 2000)
 
 
 class RenderAndCliTests(unittest.TestCase):

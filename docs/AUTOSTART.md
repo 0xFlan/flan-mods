@@ -36,12 +36,17 @@ power on
   -> /data/elnino_autoloader/autoload.elf (unified autoloader v0.1.8)
   -> no /data/ps5_autoloader*/autoload.txt, so embedded pldmgr 0.6.6 starts
   -> pldmgr :8084, 5 s countdown (PS button aborts), then pldmgr autoload:
-       1. local/kstuff                    (stock kstuff 14.42)
-       2. wait 65 s                       (FPKG patch reaches stage=sleep; >~55 s)
-       3. repo/shadowmountplus@e8cce5d1   (ShadowMountPlus 1.17beta13b)
-       4. wait 60 s
-       5. local/ftpsrv                    (FTP :2121)
+       1. local/ftpsrv                   (ftpsrv 14.42, FTP :2121)
+       2. local/kstuff                   (stock kstuff 14.42)
+       3. wait 10 s                      (ShadowMountPlus starts 10 s after kstuff)
+       4. repo/shadowmountplus@e8cce5d1  (ShadowMountPlus 1.17beta13b)
 ```
+
+The autoload list has no 65 s wait after kstuff and no 60 s wait after
+ShadowMountPlus. The long kstuff wait is only needed before a game or FPKG
+launch right after a fresh jailbreak: wait at least 65 s after kstuff starts
+before you open a game or FPKG. After ShadowMountPlus starts, wait about
+1 minute before opening homebrew apps or GTA VI.
 
 `AUTO_BROWSER_OPEN` is set to `false` so pldmgr does not open its own browser
 UI on every boot. The pldmgr web UI still answers at `http://192.168.4.103:8084`
@@ -117,8 +122,9 @@ The individual steps are also available as `upload`, `install`, `configure`,
 1. Reboot the PS5 once (needed for the `ELNA00001` tile).
 2. From the homescreen, tap **ElNino eymenhuda's Fork v1.0.7** once.
 3. Wait through the offline El Nino chain, then the 5 s countdown and the
-   `65 s + 60 s` autoload waits (about 2 min 10 s after the countdown). Do not
-   open apps or GTA VI until the sequence is complete.
+   autoload sequence (`ftpsrv`, `kstuff`, 10 s wait, `ShadowMountPlus`; about
+   15-20 s). Do not open apps or GTA VI until the sequence is complete. Do not
+   launch a game or FPKG until at least 65 s after kstuff starts.
 4. Verify from the Mac:
 
 ```sh

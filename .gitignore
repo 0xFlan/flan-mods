@@ -5,6 +5,9 @@ local-keys/
 *.keyring
 *.key
 *.pem
+# Test-only self-signed certificate and key for the local HTTPS test server.
+!tools/modbrowser/tests/fixtures/test_cert.pem
+!tools/modbrowser/tests/fixtures/test_key.pem
 console-state/
 *.log
 

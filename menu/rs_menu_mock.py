@@ -86,6 +86,11 @@ C_OFF = "#94A3B8"
 C_ACTION = "#F59E0B"
 C_VALUE = "#E2E8F0"
 
+BROWSER_FILTERS: tuple[str, ...] = ("ALL", "INSTALLED", "AVAILABLE", "UNSUPPORTED")
+BROWSER_STATES: tuple[str, ...] = ("available", "installed", "update", "unsupported")
+BROWSER_MODE_LIST = "list"
+BROWSER_MODE_DETAIL = "detail"
+
 # ---------------------------------------------------------------------------
 # Original 5x7 bitmap font (ASCII; lowercase maps to uppercase)
 # ---------------------------------------------------------------------------
@@ -497,6 +502,9 @@ def default_pages() -> list[MenuPage]:
                          help="Safe mode flags the last changed mod or pack"),
                 MenuItem(id="mod-hot-reload", kind="info", label="Hot reload: off (restart GTA to change mods)",
                          help="Mods change only after a restart"),
+                MenuItem(id="mods-browse", kind="action", label="Browse mods",
+                         action_result="Browse mods",
+                         help="Accept opens the full-screen mod browser"),
             ],
         ),
         MenuPage(
@@ -588,6 +596,150 @@ def default_pages() -> list[MenuPage]:
 
 
 # ---------------------------------------------------------------------------
+# Mod browser catalog model (host mock; no network access)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class ModCatalogEntry:
+    id: str
+    name: str
+    author: str
+    version: str
+    kind: str
+    size_bytes: int
+    state: str = "available"
+    summary: str = ""
+    source: str = ""
+    installed_version: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.id or not self.name or not self.kind:
+            raise ValueError("catalog entry needs id, name and kind")
+        if self.state not in BROWSER_STATES:
+            raise ValueError(f"unknown catalog state: {self.state!r}")
+        if self.size_bytes < 0:
+            raise ValueError("catalog size_bytes must be >= 0")
+
+    @property
+    def state_label(self) -> str:
+        return {
+            "available": "AVAILABLE",
+            "installed": "INSTALLED",
+            "update": "UPDATE",
+            "unsupported": "UNSUPPORTED",
+        }[self.state]
+
+    @property
+    def action_label(self) -> str:
+        return {
+            "available": "INSTALL",
+            "installed": "REMOVE",
+            "update": "UPDATE",
+            "unsupported": "UNSUPPORTED",
+        }[self.state]
+
+
+def format_size(size_bytes: int) -> str:
+    if size_bytes >= 1 << 30:
+        return f"{size_bytes / (1 << 30):.2f} GB"
+    if size_bytes >= 1 << 20:
+        return f"{size_bytes / (1 << 20):.1f} MB"
+    if size_bytes >= 1 << 10:
+        return f"{size_bytes / (1 << 10):.0f} KB"
+    return f"{size_bytes} B"
+
+
+def default_mod_catalog() -> list[ModCatalogEntry]:
+    """Small local sample catalog; matches tests/menu/mod_catalog_sample.json."""
+    return [
+        ModCatalogEntry(
+            id="kerosene", name="Kerosene", author="ACDevkit",
+            version="0.15.0-alpha", kind="pcm", size_bytes=26818923,
+            state="available",
+            summary="MIT. PC menu mod; local .pcm needs the console runtime.",
+            source="github:ACDevkit/Kerosene",
+        ),
+        ModCatalogEntry(
+            id="homestead", name="Homestead", author="seven", version="0.5.3",
+            kind="pcm", size_bytes=99295435, state="available",
+            summary="Link-only licence. PC home mod; local .pcm needs the console runtime.",
+            source="gtahub:seven/homestead",
+        ),
+        ModCatalogEntry(
+            id="real-vehicles-pack", name="Real Vehicles Pack", author="Politohh",
+            version="1.0.0-wip", kind="vehicle_pack", size_bytes=3710220096,
+            state="unsupported",
+            summary="No licence. PC Xbox archive overlay; needs a PS5 repack.",
+            source="github:Politohh/gta6-real-vehicles-pack",
+        ),
+        ModCatalogEntry(
+            id="demo-trainer", name="Demo Trainer", author="Flan", version="1.0.0",
+            kind="decl", size_bytes=2048, state="installed",
+            installed_version="1.0.0", summary="Declarative JSON mod sample.",
+            source="local:examples/mods/demo_trainer.json",
+        ),
+        ModCatalogEntry(
+            id="sample-decl-patch", name="Sample Decl Patch", author="Community",
+            version="1.1.0", kind="decl", size_bytes=4096, state="update",
+            installed_version="1.0.0",
+            summary="Sample update entry for the mock browser.",
+            source="sample://decl-patch",
+        ),
+    ]
+
+
+def load_mod_catalog(path: str | Path) -> list[ModCatalogEntry]:
+    """Load and validate a local catalog JSON fixture (no network)."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    raw = data.get("mods") if isinstance(data, dict) else data
+    if not isinstance(raw, list):
+        raise ValueError("catalog must be a list or an object with a mods list")
+    entries: list[ModCatalogEntry] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("catalog entry must be an object")
+        for key in ("id", "name", "author", "version", "kind", "size_bytes"):
+            if key not in item:
+                raise ValueError(f"catalog entry missing {key!r}")
+        size = item["size_bytes"]
+        if isinstance(size, bool) or not isinstance(size, int):
+            raise ValueError("catalog size_bytes must be an integer")
+        entries.append(
+            ModCatalogEntry(
+                id=str(item["id"]), name=str(item["name"]),
+                author=str(item["author"]), version=str(item["version"]),
+                kind=str(item["kind"]), size_bytes=size,
+                state=str(item.get("state", "available")),
+                summary=str(item.get("summary", "")),
+                source=str(item.get("source", "")),
+                installed_version=str(item.get("installed_version", "")),
+            )
+        )
+    if len({e.id for e in entries}) != len(entries):
+        raise ValueError("catalog entries must have unique ids")
+    return entries
+
+
+@dataclass
+class ModBrowserState:
+    open: bool = False
+    mode: str = BROWSER_MODE_LIST
+    filter_name: str = "ALL"
+    selected: int = 0
+    catalog: list[ModCatalogEntry] = field(default_factory=default_mod_catalog)
+    progress: float | None = None
+    status: str = ""
+    error: str = ""
+
+    def __post_init__(self) -> None:
+        if self.mode not in (BROWSER_MODE_LIST, BROWSER_MODE_DETAIL):
+            raise ValueError(f"unknown browser mode: {self.mode!r}")
+        if self.filter_name not in BROWSER_FILTERS:
+            raise ValueError(f"unknown browser filter: {self.filter_name!r}")
+
+
+# ---------------------------------------------------------------------------
 # Host mock: input, navigation, item behavior
 # ---------------------------------------------------------------------------
 
@@ -602,7 +754,12 @@ class RSMenuMock:
       * BACK pops a submenu; at a root page it does nothing and never closes.
     """
 
-    def __init__(self, state: MenuState | None = None, pages: Sequence[MenuPage] | None = None) -> None:
+    def __init__(
+        self,
+        state: MenuState | None = None,
+        pages: Sequence[MenuPage] | None = None,
+        catalog: Sequence[ModCatalogEntry] | None = None,
+    ) -> None:
         self.state = state if state is not None else MenuState()
         self.pages: list[MenuPage] = list(pages) if pages is not None else default_pages()
         if tuple(p.title for p in self.pages) != TAB_NAMES:
@@ -612,6 +769,141 @@ class RSMenuMock:
         self.focus_area: str = "items"  # "tabs" or "items"
         self._page_stack: list[MenuPage] = [self.pages[self.tab_index]]
         self._index_stack: list[int] = [0]
+        catalog_entries = list(catalog) if catalog is not None else default_mod_catalog()
+        self.browser = ModBrowserState(catalog=catalog_entries)
+
+    # --- mod browser helpers ----------------------------------------------
+
+    def browser_filtered_catalog(self) -> list[ModCatalogEntry]:
+        entries = self.browser.catalog
+        name = self.browser.filter_name
+        if name == "ALL":
+            return list(entries)
+        if name == "INSTALLED":
+            return [e for e in entries if e.state in ("installed", "update")]
+        if name == "AVAILABLE":
+            return [e for e in entries if e.state == "available"]
+        return [e for e in entries if e.state == "unsupported"]
+
+    def browser_selected_entry(self) -> ModCatalogEntry | None:
+        entries = self.browser_filtered_catalog()
+        if not entries:
+            return None
+        idx = max(0, min(self.browser.selected, len(entries) - 1))
+        return entries[idx]
+
+    def _browser_cycle_filter(self, direction: int) -> bool:
+        old = self.browser.filter_name
+        idx = BROWSER_FILTERS.index(old)
+        self.browser.filter_name = BROWSER_FILTERS[(idx + direction) % len(BROWSER_FILTERS)]
+        self.browser.selected = 0
+        self.browser.mode = BROWSER_MODE_LIST
+        self.browser.progress = None
+        self.browser.status = ""
+        self.browser.error = ""
+        return self.browser.filter_name != old
+
+    def _browser_run_action(self) -> tuple[bool, str]:
+        entry = self.browser_selected_entry()
+        if entry is None:
+            self.browser.error = "No mod selected"
+            self.browser.progress = None
+            return True, "browser:empty:noop"
+        if self.state.safe_mode:
+            self.browser.error = "Safe mode: installs are off"
+            self.browser.progress = None
+            self.browser.status = ""
+            return True, "browser:blocked:safe-mode"
+        if entry.state == "unsupported":
+            self.browser.error = f"{entry.kind} mods are not supported yet"
+            self.browser.progress = None
+            self.browser.status = ""
+            return True, f"browser:unsupported:{entry.id}"
+        if entry.state == "available":
+            entry.state = "installed"
+            entry.installed_version = entry.version
+            message = f"Installed {entry.name} {entry.version}"
+            event = f"browser:install:{entry.id}"
+        elif entry.state == "update":
+            old_version = entry.installed_version or "old"
+            entry.state = "installed"
+            entry.installed_version = entry.version
+            message = f"Updated {entry.name} {old_version} -> {entry.version}"
+            event = f"browser:update:{entry.id}"
+        else:
+            entry.state = "available"
+            entry.installed_version = ""
+            message = f"Removed {entry.name}"
+            event = f"browser:remove:{entry.id}"
+        self.browser.error = ""
+        self.browser.status = message
+        self.browser.progress = 1.0
+        self.state.last_action_result = message
+        self.state.last_action_item = f"browser:{entry.id}"
+        self.state.action_log.append(f"browser:{entry.id}: {message}")
+        return True, event
+
+    def _handle_browser(self, buttons: InputFrame) -> HandleResult:
+        events: list[str] = []
+        changed = False
+        entries = self.browser_filtered_catalog()
+        if entries:
+            self.browser.selected = max(0, min(self.browser.selected, len(entries) - 1))
+        else:
+            self.browser.selected = 0
+
+        for button in (BTN_UP, BTN_DOWN, BTN_LEFT, BTN_RIGHT, BTN_L1, BTN_R1,
+                       BTN_ACCEPT, BTN_BACK):
+            if button not in buttons.buttons:
+                continue
+            if self.browser.mode == BROWSER_MODE_LIST:
+                if button == BTN_UP or button == BTN_DOWN:
+                    if entries:
+                        step = -1 if button == BTN_UP else 1
+                        nxt = (self.browser.selected + step) % len(entries)
+                        if nxt != self.browser.selected:
+                            self.browser.selected = nxt
+                            changed = True
+                        events.append("browser:move:up" if step < 0 else "browser:move:down")
+                    else:
+                        events.append("browser:empty:noop")
+                elif button in (BTN_LEFT, BTN_L1):
+                    if self._browser_cycle_filter(-1):
+                        changed = True
+                    events.append(f"browser:filter:{self.browser.filter_name}")
+                    entries = self.browser_filtered_catalog()
+                elif button in (BTN_RIGHT, BTN_R1):
+                    if self._browser_cycle_filter(1):
+                        changed = True
+                    events.append(f"browser:filter:{self.browser.filter_name}")
+                    entries = self.browser_filtered_catalog()
+                elif button == BTN_ACCEPT:
+                    entry = self.browser_selected_entry()
+                    if entry is not None:
+                        self.browser.mode = BROWSER_MODE_DETAIL
+                        self.browser.error = ""
+                        changed = True
+                        events.append(f"browser:detail:{entry.id}")
+                    else:
+                        events.append("browser:empty:noop")
+                elif button == BTN_BACK:
+                    self.browser.open = False
+                    self.browser.mode = BROWSER_MODE_LIST
+                    self.browser.error = ""
+                    self.browser.progress = None
+                    changed = True
+                    events.append("browser:close")
+            else:
+                if button == BTN_ACCEPT:
+                    did, event = self._browser_run_action()
+                    changed = changed or did
+                    events.append(event)
+                elif button == BTN_BACK:
+                    self.browser.mode = BROWSER_MODE_LIST
+                    self.browser.error = ""
+                    changed = True
+                    events.append("browser:back:list")
+        return HandleResult(False, True, changed, tuple(events))
 
     # --- read-only views ---------------------------------------------------
 
@@ -693,6 +985,10 @@ class RSMenuMock:
             self.focus_area = "items"
             self._ensure_index()
             return HandleResult(False, True, True, ("menu_opened",))
+        self.browser.open = False
+        self.browser.mode = BROWSER_MODE_LIST
+        self.browser.error = ""
+        self.browser.progress = None
         return HandleResult(False, True, True, ("menu_closed",))
 
     # --- public input entry ------------------------------------------------
@@ -712,6 +1008,11 @@ class RSMenuMock:
                 changed=False,
                 passthrough_buttons=tuple(sorted(buttons.buttons)),
             )
+
+        # The full-screen mod browser consumes all input while it is open
+        # (the L1+R3 close combo above still applies).
+        if self.browser.open:
+            return self._handle_browser(buttons)
 
         events: list[str] = []
         changed = False
@@ -814,6 +1115,15 @@ class RSMenuMock:
         return HandleResult(False, True, changed, tuple(events))
 
     def _activate(self, item: MenuItem) -> tuple[bool, str]:
+        if item.id == "mods-browse":
+            self.browser.open = True
+            self.browser.mode = BROWSER_MODE_LIST
+            self.browser.filter_name = "ALL"
+            self.browser.selected = 0
+            self.browser.progress = None
+            self.browser.status = ""
+            self.browser.error = ""
+            return True, "browser:open"
         if item.kind == "toggle":
             item.value = not bool(item.value)
             return True, f"toggle:{item.id}:{'on' if item.value else 'off'}"
@@ -1079,6 +1389,9 @@ def render_menu(mock: RSMenuMock) -> Canvas:
     list is rebuilt from scratch on every call, like the game's GFX
     display list (which the game clears every frame).
     """
+    if mock.browser.open:
+        return render_mod_browser(mock)
+
     cv = Canvas(WIDTH, HEIGHT, C_BG)
     state = mock.state
 
@@ -1228,6 +1541,202 @@ def render_menu(mock: RSMenuMock) -> Canvas:
     return cv
 
 
+def _wrap_text(text: str, scale: int, max_width: int, max_lines: int) -> list[str]:
+    words = text.split()
+    if not words or max_lines <= 0:
+        return []
+    lines: list[str] = []
+    current = ""
+    for word in words:
+        trial = word if not current else current + " " + word
+        if not current or text_width(trial, scale) <= max_width:
+            current = trial
+        else:
+            lines.append(current)
+            current = word
+        if len(lines) >= max_lines:
+            break
+    if len(lines) < max_lines and current:
+        lines.append(current)
+    if len(lines) == max_lines and text_width(lines[-1], scale) > max_width:
+        lines[-1] = fit_text(lines[-1], scale, max_width)
+    return lines[:max_lines]
+
+
+def _browser_state_color(state: str) -> str:
+    return {
+        "available": C_ACCENT_LIGHT,
+        "installed": C_ON,
+        "update": C_ACTION,
+        "unsupported": C_SAFE_BORDER,
+    }.get(state, C_MUTED)
+
+
+def render_mod_browser(mock: RSMenuMock) -> Canvas:
+    """Render the full-size (960x540) mod browser screen."""
+    cv = Canvas(WIDTH, HEIGHT, C_BG)
+    browser = mock.browser
+    all_entries = browser.catalog
+    entries = mock.browser_filtered_catalog()
+    selected_index = -1
+    selected: ModCatalogEntry | None = None
+    if entries:
+        selected_index = max(0, min(browser.selected, len(entries) - 1))
+        selected = entries[selected_index]
+
+    # --- full-width header ------------------------------------------------
+    cv.fill_rect(0, 0, WIDTH, 64, C_PANEL)
+    cv.fill_rect(0, 0, 8, 64, C_ACCENT)
+    cv.outline_rect(0, 0, WIDTH, 64, 2, C_BORDER)
+    cv.text(28, 20, "RS MOD BROWSER", C_TEXT, 3)
+    if mock.state.safe_mode:
+        cv.fill_rect(748, 20, 184, 26, C_SAFE_BG)
+        cv.outline_rect(748, 20, 184, 26, 2, C_SAFE_BORDER)
+        cv.text(840, 27, "SAFE MODE", C_TEXT, 2, align="center")
+    elif mock.state.paid_applied:
+        cv.text(932, 28, "PAID: YES", C_ACCENT_LIGHT, 2, align="right")
+
+    # --- filter bar -------------------------------------------------------
+    cv.fill_rect(16, 74, 928, 38, C_PANEL_DEEP)
+    cv.outline_rect(16, 74, 928, 38, 2, C_BORDER)
+    cv.text(30, 86, f"FILTER: {browser.filter_name}", C_ACCENT_LIGHT, 2)
+    cv.text(
+        930, 86, "LEFT/RIGHT OR L1/R1 CHANGE FILTER  MODS "
+        f"{len(entries)}/{len(all_entries)}",
+        C_MUTED, 2, align="right", max_width=640,
+    )
+
+    # --- catalog list panel (left) ---------------------------------------
+    list_x, list_y, list_w, list_h = 16, 122, 520, 326
+    cv.fill_rect(list_x, list_y, list_w, list_h, C_PANEL_DEEP)
+    cv.outline_rect(list_x, list_y, list_w, list_h, 2, C_BORDER)
+    cv.text(list_x + 14, list_y + 10, "CATALOG", C_MUTED, 2)
+    cv.line(list_x + 12, list_y + 34, list_x + list_w - 12, list_y + 34, 2, C_BORDER)
+    list_right = list_x + list_w - 14
+    rows_top = list_y + 38
+    rows_bottom = list_y + list_h - 8
+    row_h = 64
+    visible_rows = max(1, (rows_bottom - rows_top) // row_h)
+    start = 0
+    if len(entries) > visible_rows:
+        start = selected_index - visible_rows // 2
+        start = max(0, min(start, len(entries) - visible_rows))
+    if not entries:
+        cv.text(list_x + list_w // 2, list_y + 128, "NO MODS MATCH FILTER", C_MUTED, 2, align="center")
+        cv.text(list_x + list_w // 2, list_y + 158, "CHANGE FILTER OR CATALOG", C_DIM, 2, align="center")
+    else:
+        for n, entry in enumerate(entries[start:start + visible_rows]):
+            idx = start + n
+            ry = rows_top + n * row_h
+            is_selected = idx == selected_index
+            if is_selected:
+                cv.fill_rect(list_x + 8, ry, list_w - 16, row_h - 4, C_SELECT)
+                cv.outline_rect(list_x + 8, ry, list_w - 16, row_h - 4, 2, C_SELECT_BORDER)
+            elif n % 2 == 1:
+                cv.fill_rect(list_x + 8, ry, list_w - 16, row_h - 4, C_ROW_ALT)
+            state_color = _browser_state_color(entry.state)
+            cv.fill_rect(list_x + 12, ry + 10, 5, row_h - 24, state_color)
+            cv.text(list_x + 30, ry + 8, entry.name, C_TEXT, 2, max_width=310)
+            cv.text(
+                list_right, ry + 8, entry.state_label, state_color, 2,
+                align="right", max_width=140,
+            )
+            meta = (
+                f"{entry.author}  V{entry.version}  {entry.kind}  "
+                f"{format_size(entry.size_bytes)}"
+            )
+            cv.text(list_x + 30, ry + 33, meta, C_MUTED, 1, max_width=list_w - 54)
+        if len(entries) > visible_rows:
+            track_x = list_x + list_w - 12
+            track_y = rows_top
+            track_h = rows_bottom - rows_top
+            thumb_h = max(24, track_h * visible_rows // len(entries))
+            thumb_y = track_y + (track_h - thumb_h) * start // max(1, len(entries) - visible_rows)
+            cv.fill_rect(track_x, track_y, 5, track_h, C_PAID_OFF)
+            cv.fill_rect(track_x, thumb_y, 5, thumb_h, C_ACCENT_LIGHT)
+
+    # --- detail panel (right) --------------------------------------------
+    detail_x, detail_y, detail_w, detail_h = 548, 122, 396, 326
+    cv.fill_rect(detail_x, detail_y, detail_w, detail_h, C_PANEL_DEEP)
+    detail_border = C_SELECT_BORDER if browser.mode == BROWSER_MODE_DETAIL else C_BORDER
+    cv.outline_rect(detail_x, detail_y, detail_w, detail_h, 2, detail_border)
+    cv.text(detail_x + 14, detail_y + 10, "MOD DETAIL", C_MUTED, 2)
+    cv.line(detail_x + 12, detail_y + 34, detail_x + detail_w - 12, detail_y + 34, 2, C_BORDER)
+    if selected is None:
+        cv.text(detail_x + detail_w // 2, detail_y + 130, "NO SELECTION", C_MUTED, 2, align="center")
+    else:
+        inner_x = detail_x + 14
+        inner_w = detail_w - 28
+        cv.text(inner_x, detail_y + 42, selected.name, C_TEXT, 2, max_width=inner_w)
+        version_line = f"VERSION: {selected.version}"
+        if selected.installed_version:
+            version_line += f" (INSTALLED {selected.installed_version})"
+        fields = (
+            f"AUTHOR: {selected.author}",
+            version_line,
+            f"KIND: {selected.kind}",
+            f"SIZE: {format_size(selected.size_bytes)}",
+            f"STATE: {selected.state_label}",
+            f"SOURCE: {selected.source or 'LOCAL'}",
+        )
+        fy = detail_y + 68
+        for line in fields:
+            cv.text(inner_x, fy, line, C_VALUE, 2, max_width=inner_w)
+            fy += 22
+        if selected.summary:
+            sy = detail_y + 204
+            for line in _wrap_text(selected.summary, 2, inner_w, 3):
+                cv.text(inner_x, sy, line, C_MUTED, 2, max_width=inner_w)
+                sy += 18
+        if selected.state == "available":
+            action_color, text_color = C_TAB_ON, C_TEXT
+        elif selected.state == "update":
+            action_color, text_color = C_ACTION, C_BG
+        elif selected.state == "installed":
+            action_color, text_color = C_PHASE_A, C_TEXT
+        else:
+            action_color, text_color = C_PAID_OFF, C_MUTED
+        button_x, button_y, button_w, button_h = detail_x + 14, detail_y + detail_h - 46, detail_w - 28, 34
+        cv.fill_rect(button_x, button_y, button_w, button_h, action_color)
+        cv.outline_rect(button_x, button_y, button_w, button_h, 2, C_SELECT_BORDER if browser.mode == BROWSER_MODE_DETAIL else C_BORDER)
+        button_text = (
+            f"ACCEPT: {selected.action_label}"
+            if browser.mode == BROWSER_MODE_DETAIL
+            else "ACCEPT: OPEN DETAILS"
+        )
+        cv.text(detail_x + detail_w // 2, button_y + 10, button_text, text_color, 2, align="center", max_width=button_w - 16)
+
+    # --- status / progress / error strip ---------------------------------
+    cv.fill_rect(16, 456, 928, 30, C_PANEL)
+    cv.outline_rect(16, 456, 928, 30, 2, C_BORDER)
+    if browser.error:
+        cv.fill_rect(18, 458, 924, 26, C_SAFE_BG)
+        cv.text(28, 465, f"ERROR: {browser.error}", C_TEXT, 2, max_width=900)
+    elif browser.progress is not None:
+        progress = max(0.0, min(1.0, float(browser.progress)))
+        label = f"{int(progress * 100)}%  {browser.status or 'WORKING'}"
+        cv.text(28, 465, label, C_ACCENT_LIGHT, 2, max_width=430)
+        bar_x, bar_y, bar_w, bar_h = 470, 467, 458, 8
+        cv.fill_rect(bar_x, bar_y, bar_w, bar_h, C_PAID_OFF)
+        cv.fill_rect(bar_x, bar_y, int(bar_w * progress), bar_h, C_ON)
+    else:
+        status_text = browser.status or "READY - SELECT A MOD IN THE CATALOG"
+        cv.text(28, 465, status_text, C_MUTED, 2, max_width=900)
+
+    # --- footer -----------------------------------------------------------
+    cv.fill_rect(16, 494, 928, 36, C_PANEL)
+    cv.outline_rect(16, 494, 928, 36, 2, C_BORDER)
+    if browser.mode == BROWSER_MODE_DETAIL and selected is not None:
+        left_hint = f"ACCEPT {selected.action_label}  BACK LIST"
+    else:
+        left_hint = "UP/DOWN MOVE  LEFT/RIGHT FILTER  ACCEPT OPEN  BACK CLOSE"
+    right_hint = "L1+R3 CLOSE MENU"
+    cv.text(930, 505, right_hint, C_ACCENT_LIGHT, 2, align="right")
+    right_w = text_width(right_hint, 2)
+    cv.text(28, 505, left_hint, C_MUTED, 2, max_width=928 - right_w - 40)
+    return cv
+
+
 # ---------------------------------------------------------------------------
 # Scenarios and CLI
 # ---------------------------------------------------------------------------
@@ -1281,10 +1790,29 @@ def build_scenario(name: str) -> RSMenuMock:
         mock = RSMenuMock(state)
         _open_menu_on(mock, "Trainer")
         return mock
+    if name == "browser":
+        state = MenuState(
+            phase="B",
+            paid_applied=True,
+            profile_build="01.003.001",
+            loaded_mods=["Demo Trainer 1.0.0"],
+            hook_state="data-slot hooks not installed (log-only pending)",
+        )
+        mock = RSMenuMock(state)
+        _open_menu_on(mock, "Mods")
+        for _ in range(len(mock.current_page.items) + 1):
+            if mock.focus_area == "tabs":
+                mock.handle(InputFrame.of(BTN_DOWN))
+            item = mock.selected_item
+            if item is not None and item.id == "mods-browse":
+                break
+            mock.handle(InputFrame.of(BTN_DOWN))
+        mock.handle(InputFrame.of(BTN_ACCEPT))
+        return mock
     raise ValueError(f"unknown scenario: {name!r}")
 
 
-SCENARIOS: tuple[str, ...] = ("demo", "safe-mode", "assets", "trainer")
+SCENARIOS: tuple[str, ...] = ("demo", "safe-mode", "assets", "trainer", "browser")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1309,6 +1837,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "commands_sha256": canvas.commands_sha256(),
         "frame_sha256": canvas.frame_sha256(),
     }
+    if mock.browser.open:
+        summary["browser"] = {
+            "open": True,
+            "mode": mock.browser.mode,
+            "filter": mock.browser.filter_name,
+            "selected": mock.browser.selected,
+        }
     if args.png:
         write_png(args.png, WIDTH, HEIGHT, canvas.fb)
         summary["png"] = str(args.png)

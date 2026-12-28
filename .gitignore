@@ -1,5 +1,6 @@
-# Never commit game inputs, keys, dumps or archives
-inputs/
+# Never commit game inputs, keys, dumps or archives (root-level inputs only;
+# tests/inputs holds test code and must stay tracked).
+/inputs/
 local-keys/
 *.keyring
 *.key

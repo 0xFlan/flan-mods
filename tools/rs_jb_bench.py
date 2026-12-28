@@ -36,11 +36,32 @@ REQUIRED_PROCESSES = (
     "shadowmountplus.elf",
     "ftpsrv.elf",
 )
+UNEXPECTED_PROCESSES = ("eboot.bin",)
 AUTOLOAD_OUTCOMES = "sss"
 AUTOLOAD_PAYLOAD_COUNT = 3
 AUTOLOAD_SEQUENCE_LENGTH = 5
 AUTOLOAD_DELAY = 5
 AUTOLOAD_LIST = "local/kstuff,!65000,repo/shadowmountplus@e8cce5d1,!60000,local/ftpsrv"
+
+
+def _autoload_min_sequence_seconds(list_value: str = AUTOLOAD_LIST) -> float:
+    """Return the minimum wait: initial delay plus all `!<ms>` entries."""
+    fixed_ms = 0
+    for part in list_value.split(","):
+        if part.startswith("!"):
+            if not part[1:].isdigit():
+                raise RuntimeError(f"invalid autoload delay entry: {part!r}")
+            fixed_ms += int(part[1:])
+    return float(AUTOLOAD_DELAY) + fixed_ms / 1000.0
+
+
+MIN_AUTOLOAD_SEQUENCE_S = _autoload_min_sequence_seconds()
+DEFAULT_WAIT_TIMEOUT_S = 180.0
+if DEFAULT_WAIT_TIMEOUT_S < MIN_AUTOLOAD_SEQUENCE_S:
+    raise RuntimeError(
+        f"default wait timeout {DEFAULT_WAIT_TIMEOUT_S}s is below the "
+        f"configured autoload minimum {MIN_AUTOLOAD_SEQUENCE_S}s"
+    )
 REQUIRED_SLOTS = (
     "local/kstuff",
     "repo/shadowmountplus@e8cce5d1",
@@ -297,7 +318,12 @@ def fetch_probe(
         if isinstance(item, dict) and item.get("name"):
             names.add(str(item["name"]))
     missing_processes = [name for name in REQUIRED_PROCESSES if name not in names]
-    processes_ok = processes_raw is not None and not missing_processes
+    unexpected_processes = [name for name in UNEXPECTED_PROCESSES if name in names]
+    processes_ok = (
+        processes_raw is not None
+        and not missing_processes
+        and not unexpected_processes
+    )
 
     autoload_raw = get_json("/autoload_status")
     autoload_state = autoload_outcomes = None
@@ -357,13 +383,22 @@ def fetch_probe(
         "note": "not checked (9021 is console loopback; host may not reach it)",
     }
     if loader_host:
-        reachable = bool(tcp_probe(loader_host, loader_port, loader_timeout))
+        probe_timeout = loader_timeout
+        deadline_note = ""
+        if deadline_monotonic is not None:
+            remaining = deadline_monotonic - clock_fn()
+            if remaining <= 0:
+                probe_timeout = 0.0
+                deadline_note = "deadline reached before loader probe; "
+            else:
+                probe_timeout = max(0.001, min(loader_timeout, remaining))
+        reachable = bool(probe_timeout > 0 and tcp_probe(loader_host, loader_port, probe_timeout))
         loader = {
             "checked": True,
             "host": loader_host,
             "port": loader_port,
             "reachable": reachable,
-            "note": "reachable" if reachable else "unreachable (console loopback 9021; not a failure)",
+            "note": deadline_note + ("reachable" if reachable else "unreachable (console loopback 9021; not a failure)"),
         }
 
     ready = bool(version_ok and processes_ok and autoload_ok and config_ok and slots_ok)
@@ -379,6 +414,7 @@ def fetch_probe(
             "ok": processes_ok,
             "present": sorted(names),
             "missing": missing_processes,
+            "unexpected": unexpected_processes,
         },
         "autoload": {
             "ok": autoload_ok,
@@ -420,7 +456,7 @@ def _timing(value: Optional[float]) -> Optional[float]:
 def wait_ready(
     client: Any,
     start_ms: float,
-    timeout_s: float = 120.0,
+    timeout_s: float = DEFAULT_WAIT_TIMEOUT_S,
     interval_s: float = 0.25,
     now_fn: Callable[[], float] = time.time,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -483,6 +519,7 @@ def _wait_result(
     if not last.get("pldmgr", {}).get("version_ok"):
         missing.append("pldmgr.version")
     missing.extend(last.get("processes", {}).get("missing", []))
+    unexpected = list(last.get("processes", {}).get("unexpected", []))
     if not last.get("autoload", {}).get("ok"):
         missing.append("autoload")
     if not last.get("config_ok"):
@@ -504,6 +541,7 @@ def _wait_result(
         "autoload_state": last.get("autoload", {}).get("state"),
         "autoload_outcomes": last.get("autoload", {}).get("outcomes"),
         "missing": missing,
+        "unexpected": unexpected,
         "errors": list(last.get("errors", [])),
     }
 
@@ -707,7 +745,7 @@ def _human_probe(result: dict[str, Any]) -> str:
     lines = [
         f"ready: {'yes' if result['ready'] else 'no'}",
         f"pldmgr: {pldmgr.get('version') or '?'} ({'ok' if pldmgr.get('version_ok') else 'not ok'})",
-        f"processes: {'ok' if processes.get('ok') else 'missing ' + ','.join(processes.get('missing', []))}",
+        _human_processes(processes),
         f"autoload: state={autoload.get('state')} outcomes={autoload.get('outcomes')} "
         f"ok={autoload.get('ok')} successful={autoload.get('successful')} failed={autoload.get('failed')}",
         f"config: ok={result.get('config_ok')} autoload_enabled={result['config'].get('AUTOLOAD_ENABLED')} delay={result['config'].get('AUTOLOAD_DELAY')}",
@@ -720,12 +758,24 @@ def _human_probe(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _human_processes(processes: dict[str, Any]) -> str:
+    if processes.get("ok"):
+        return "processes: ok"
+    parts = []
+    if processes.get("missing"):
+        parts.append("missing " + ",".join(processes["missing"]))
+    if processes.get("unexpected"):
+        parts.append("unexpected " + ",".join(processes["unexpected"]))
+    return "processes: " + ("; ".join(parts) if parts else "not ok")
+
+
 def _human_wait(wait: dict[str, Any]) -> str:
     return (
         f"state={wait['state']} attempts={wait['attempts']} "
         f"pldmgr_first_ms={wait['pldmgr_first_ms']} stack_ready_ms={wait['stack_ready_ms']} "
         f"elapsed_ms={wait['elapsed_ms']}"
         + (f" missing={','.join(wait['missing'])}" if wait.get("missing") else "")
+        + (f" unexpected={','.join(wait['unexpected'])}" if wait.get("unexpected") else "")
     )
 
 
@@ -760,12 +810,15 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument(
         "--require-ready",
         action="store_true",
-        help="exit nonzero unless the full stack is ready (default: exit 0 if pldmgr 0.6.6 answers)",
+        help=(
+            "exit nonzero unless the full stack is ready and eboot.bin is absent "
+            "(default: exit 0 if pldmgr 0.6.6 answers)"
+        ),
     )
     probe.set_defaults(func=cmd_probe)
 
     wait = sub.add_parser("wait-ready", parents=[conn], help="poll until pldmgr and payload stack are ready")
-    wait.add_argument("--timeout", type=float, default=120.0)
+    wait.add_argument("--timeout", type=float, default=DEFAULT_WAIT_TIMEOUT_S)
     wait.add_argument("--interval", type=float, default=0.25)
     starts = wait.add_mutually_exclusive_group()
     starts.add_argument("--start-utc", help="tap/start time as ISO UTC (for example 2026-12-28T12:00:00Z)")
@@ -823,7 +876,17 @@ def cmd_probe(args: argparse.Namespace) -> int:
     if not (0 < args.loader_timeout <= 10):
         raise BenchError("BAD_ARGS", "--loader-timeout must be in (0, 10]", 2)
     client = PldmgrClient(args.host, args.pldmgr_port, args.io_timeout)
-    result = fetch_probe(client, args.loader_host, args.loader_port, args.loader_timeout)
+    # Plain probe stays a reachability check (exit 0 when pldmgr answers).
+    # --require-ready is the strict gate and also rejects a running eboot.bin.
+    deadline = time.monotonic() + args.io_timeout
+    result = fetch_probe(
+        client,
+        args.loader_host,
+        args.loader_port,
+        args.loader_timeout,
+        deadline_monotonic=deadline,
+        clock_fn=time.monotonic,
+    )
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:

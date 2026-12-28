@@ -81,8 +81,9 @@ has SHA-256
 
 1. `tools/build_elnino_page.py` reads `../el_nino` by default and stages an
    explicit 20-file allow-list of wrapper files. `src/rs_handoff.js`,
-   `boot.fast.js`, `boot.original.js`, and `src/poc/payload.js` are required so
-   the default and `?full=1`/`?debug=1`/`?slow=1` chains work offline. Docs,
+   `boot.fast.js`, `boot.original.js`, and `src/poc/payload.js` are required
+   to keep the staged AppCache complete. The 14.42 wrapper loads only
+   `boot.fast.js` and rejects `?full=1`/`?debug=1`/`?slow=1` before chain work. Docs,
    provenance files, unused payloads, and older firmware files are excluded.
    Files are copied byte-for-byte without rewriting the wrapper's `index.html`,
    so every `frontend-staged-sha256.txt` entry matches the source wrapper hash.
@@ -175,7 +176,7 @@ Built offline on 2026-12-28 against the patched `../el_nino` wrapper
 - Output: `retail-stack/build/jailbreak-1442/autoloader/rs-elnino-autoloader.elf`
 - Size: 2,770,176 bytes
 - SHA-256:
-  `0bc9b0e0f2becb23f0bc9e33fe4999f277cfc9f665ca40f25eec4eb4294a280c`
+  `ae184e9d9928980c1aee5d2256d381ec603e46469609ead5b258cb1c9fbe21c1`
 - Build pinning: `SOURCE_DATE_EPOCH=1798443798`; linker build-id disabled; two
   clean builds match byte-for-byte.
 - Version directory: `app/1.0.7-rs1/`; homescreen metadata title:
@@ -189,8 +190,8 @@ Built offline on 2026-12-28 against the patched `../el_nino` wrapper
 - Staged page hashes: `frontend-staged-sha256.txt` beside the ELF. All 20
   entries in this build were checked byte-for-byte against the current
   `../el_nino` source on 2026-12-28, including `index.html`
-  (`2bd6e9bd…9d82`), `src/core.js` (`db4e5ef6…b274`), `src/main.js`
-  (`643423a8…a9d`), `src/rs_handoff.js` (`8d699169…428f`),
+  (  `2bd6e9bd…9d82`), `src/core.js` (`db4e5ef6…b274`), `src/main.js`
+  (`e1bfb6a3…3881`), `src/rs_handoff.js` (`8d699169…428f`),
   `src/webkit/fontranges-entry.js` (`22fc10a0…3f8f`),
   `src/native/boot.original.js` (`fbeeded6…f08d`), `src/poc/payload.js`
   (`a3908f32…1de5`), and `src/webkit/arw.js` (`22430ff5…beff`).

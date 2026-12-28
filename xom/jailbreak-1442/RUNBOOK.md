@@ -50,16 +50,27 @@ Read the baseline first:
 
 ```sh
 $PY retail-stack/tools/rs_jb_stage.py --host "$CONSOLE_IP" status
+$PY retail-stack/tools/rs_jb_stage.py --host "$CONSOLE_IP" json-status
 $PY retail-stack/tools/rs_jb_bench.py probe --host "$CONSOLE_IP" --json
 $PY retail-stack/tools/rs_jb_tile.py --host "$CONSOLE_IP" status
 ```
 
+`rs_jb_stage.py status` and `json-status` print the complete report and exit
+`1` when the stack is unhealthy. In JSON, top-level `ok` equals `healthy`, so
+both are `false` on exit `1`. `healthy:false` and `blockers` name the
+failed check: pldmgr must be `0.6.6`; FTP must be reachable; `pldmgr.elf`,
+`elfldr.elf`, `kstuff.elf`, `shadowmountplus.elf`, and `ftpsrv.elf` must be
+present; the three required slots must exist; and no `eboot.bin` process may
+run.
+
 `rs_jb_bench.py probe` exits `0` when pldmgr `0.6.6` answers. Add
 `--require-ready` if the command must exit nonzero unless the full stack is
-ready.
+ready; it also fails when `eboot.bin` is running.
 
-Pass: pldmgr reports `0.6.6`, FTP is reachable, required slots exist, and no
-unexpected game process runs. Stop if the console looks unhealthy.
+Pass: `rs_jb_stage.py status` exits `0` with `Healthy: yes`, all five
+required services are present, the three required slots exist, and no
+unexpected game process runs. Stop if the status command exits `1` or the
+console looks unhealthy. Do not stage or configure on a failed baseline.
 
 Stage the pinned autoloader to the wrapper default path:
 
@@ -67,9 +78,10 @@ Stage the pinned autoloader to the wrapper default path:
 $PY retail-stack/tools/rs_jb_stage.py --host "$CONSOLE_IP" stage
 ```
 
-This checks pldmgr version and that no game runs, validates the local asset,
-uploads it to `/data/rs/payloads/autoload.elf` by temp file plus FTP rename,
-and verifies size and SHA-256 by FTP read-back.
+This checks pldmgr version, that no game runs, and that required services and
+FTP are healthy before any upload. It validates the local asset, uploads it
+to `/data/rs/payloads/autoload.elf` by temp file plus FTP rename, and verifies
+size and SHA-256 by FTP read-back.
 
 Add `--reuse-autoloader` only to copy an already verified
 `/data/elnino_autoloader/autoload.elf` to the default
@@ -83,10 +95,11 @@ $PY retail-stack/tools/rs_jb_stage.py --host "$CONSOLE_IP" configure
 $PY retail-stack/tools/rs_jb_stage.py --host "$CONSOLE_IP" json-status
 ```
 
-This verifies the three existing slots, saves a rollback backup at
-`retail-stack/console-state/pldmgr-before-rs-jb.json`, writes the config and
-`/data/pldmgr/autoload.txt`, and reads them back. It does not change slots or
-the old `/data/elnino_autoloader/` files.
+This preflights pldmgr version, game state, required services, the three
+existing slots, and FTP before any backup or config write. It saves a
+rollback backup at `retail-stack/console-state/pldmgr-before-rs-jb.json`,
+writes the config and `/data/pldmgr/autoload.txt`, and reads them back. It
+does not change slots or the old `/data/elnino_autoloader/` files.
 
 Expected sequence: `local/kstuff`, `!65000`, `repo/shadowmountplus@e8cce5d1`,
 `!60000`, `local/ftpsrv`.
@@ -221,7 +234,12 @@ Check state first:
 ```sh
 $PY retail-stack/tools/rs_jb_tile.py --host "$CONSOLE_IP" status
 $PY retail-stack/tools/rs_jb_tile.py --host "$CONSOLE_IP" status --json
+$PY retail-stack/tools/rs_jb_tile.py --host "$CONSOLE_IP" status --require-installed
 ```
+
+Default `status` is read-only and stays exit 0 while the tile is not yet
+installed. `status --require-installed` exits 1 unless `installed_ok`,
+pldmgr `0.6.6`, and FTP are all good.
 
 Upload and load the rebuilt offline installer:
 
@@ -230,13 +248,16 @@ $PY retail-stack/tools/rs_jb_tile.py --host "$CONSOLE_IP" setup
 ```
 
 The tool pins local installer size `2,770,176` bytes and SHA-256
-`0bc9b0e0f2becb23f0bc9e33fe4999f277cfc9f665ca40f25eec4eb4294a280c`, and
+`ae184e9d9928980c1aee5d2256d381ec603e46469609ead5b258cb1c9fbe21c1`, and
 also checks the build sidecar
 `retail-stack/build/jailbreak-1442/autoloader/rs-elnino-autoloader.elf.sha256`.
 It uploads through pldmgr, verifies the remote slot hash, refuses a stale
 running `elna.elf`, deletes `/data/rs/payloads/tile-version` before load, and
-loads the slot. It tolerates a transient autoload rewrite while the
-installer is running.
+loads the slot. During install polling it reads only process state and the
+256-byte tile marker; it does full autoload, marker, param, and icon
+verification at startup, when the marker appears, when the installer exits,
+at grace expiry, on timeout, and at final verification. It tolerates a
+transient autoload rewrite while the installer is running.
 
 The installer opens the PS5 browser, caches 20 wrapper files, installs the
 `ELNA00001` tile after the cache is complete, and writes the embedded pinned
@@ -292,14 +313,20 @@ Use the harmless test target and test supervisor before the default autoload
 target. Do not run with GTA VI or any FPKG open.
 
 State: fresh jailbreak, no game or FPKG open, saves backed up. Stock kstuff
-`65bfd555…` has known Rest Mode risk.
+`65bfd555…` has known Rest Mode risk; keep games and FPKGs closed. The
+skip-path PASS test needs the full stack alive: pldmgr `0.6.6`, elfldr,
+kstuff, ShadowMountPlus, and ftpsrv. If stock autoload was aborted so kstuff
+or ShadowMountPlus is absent, the supervisor logs
+`RESULT FAIL action=skip ... error=service_missing ... exit=7`; that is an
+expected minimal-stack failure for fail-closed service reporting, not a
+Rest Mode PASS. It does not relaunch or repair services.
 
 Final wake build files under `retail-stack/build/jailbreak-1442/wake/`, each
 with a `.sha256` sidecar:
 
 | File | Size (bytes) | SHA-256 |
 | --- | ---: | --- |
-| `rs_wake_supervisor.elf` | 154,616 | `8e56186258af3758d5b9ab26d237aac9d780a0c1a8511d7cb91a947bcf9005e7` |
+| `rs_wake_supervisor.elf` | 154,664 | `ac3323823811f55bbea49fe3d54efa3c4db7551177b7ab33e4d692b8125a82f8` |
 | `rs_wake_supervisor_test.elf` | 137,936 | `a310c4387f9c43e1b72638d687e7b3fcc551b7784074b06006b2f924c2d80c06` |
 | `rs_wake_target.elf` | 112,416 | `e507a280386b8a915fee637cee3261e9eff9d21bf527130999c83b960ad85699` |
 
@@ -313,18 +340,28 @@ The supervisor sets its process name to `rs_wake_super.elf` (production) or
 works. Never start a second supervisor: wait for the current one to finish
 its one wake action, or power-cycle the console.
 
-Minimal first test: after a fresh jailbreak, press the PS button during the
-5 s pldmgr autoload countdown to abort the stock kstuff sequence (documented
-in `retail-stack/docs/AUTOSTART.md`). `rs_jb_wake.py` needs FTP for target
-staging and log reads; if ftpsrv did not load, load `local/ftpsrv` from
-pldmgr before using the tool. If you keep the full autoload stack instead,
-accept the stock kstuff Rest Mode risk and keep games and FPKGs closed.
+Minimal-stack run (expected failure): after a fresh jailbreak you may press
+the PS button during the 5 s pldmgr autoload countdown to abort the stock
+kstuff sequence (documented in `retail-stack/docs/AUTOSTART.md`).
+`rs_jb_wake.py` needs FTP for target staging and log reads; if ftpsrv did
+not load, load `local/ftpsrv` from pldmgr before using the tool. Because
+kstuff and ShadowMountPlus are missing, expect
+`RESULT FAIL action=skip skip=pldmgr_alive ... error=service_missing ...
+exit=7`. This checks only fail-closed service reporting. Do not call it Rest
+Mode success. For the PASS skip test, use a fresh jailbreak with the full
+stack alive and no game/FPKG open.
 
 Check state and logs:
 
 ```sh
 $PY retail-stack/tools/rs_jb_wake.py --host "$CONSOLE_IP" status
+$PY retail-stack/tools/rs_jb_wake.py --host "$CONSOLE_IP" status --require-pass
 ```
+
+Default `status` is read-only and nonfatal. It includes the parsed latest
+`RESULT` block as `wake_result`. `status --require-pass` exits nonzero unless
+the latest complete `RESULT` line is `PASS`; stale earlier `PASS` lines and
+missing or malformed results fail closed.
 
 ### Step A — skip-path test first (production supervisor)
 
@@ -348,8 +385,12 @@ $PY retail-stack/tools/rs_jb_wake.py --host "$CONSOLE_IP" logs --lines 20
 ```
 
 Pass: `RESULT PASS action=skip skip=pldmgr_alive pldmgr=0.6.6
-elfldr=ready`, no duplicate pldmgr, and elfldr still alive. Stop on failure.
-The supervisor exits after one wake action. Confirm it is gone before loading
+elfldr=ready kstuff=present shadowmountplus=present ftpsrv=present exit=0`,
+no duplicate pldmgr, and elfldr still alive. If any service is missing, the
+log has `RESULT FAIL ... error=service_missing ... exit=7`; if the service
+scan fails, `error=service_scan_failed ... exit=7`. Stop on failure.
+`rs_jb_wake.py status --require-pass` must exit 0 for the PASS case. The
+supervisor exits after one wake action. Confirm it is gone before loading
 another one. A startup duplicate or startup scan failure logs `exit=6` and
 does not arm; a wake-time pldmgr scan failure logs `exit=5`.
 
@@ -398,7 +439,8 @@ $PY retail-stack/tools/rs_jb_wake.py --host "$CONSOLE_IP" stage-supervisor --loa
 ```
 
 3. Enter Rest Mode briefly, wake, and read logs with
-   `rs_jb_wake.py --host "$CONSOLE_IP" logs --lines 20`.
+   `rs_jb_wake.py --host "$CONSOLE_IP" logs --lines 20`. Check the parsed
+   result with `rs_jb_wake.py --host "$CONSOLE_IP" status --require-pass`.
 4. Pass: no panic, reboot, hang, or storage repair, and no duplicate pldmgr.
    For the default send path, the log must show
    `RESULT PASS action=send bytes=<n> target=/data/rs/payloads/autoload.elf exit=0`.
@@ -411,13 +453,15 @@ $PY retail-stack/tools/rs_jb_wake.py --host "$CONSOLE_IP" stage-supervisor --loa
 Limits to record:
 
 - The supervisor is one-shot and is not automatically re-armed by pldmgr.
-- It does not check or relaunch kstuff, ShadowMountPlus, or ftpsrv when
-  pldmgr is alive. pldmgr wake resets autoload status and restarts HTTP, but
-  it does not rerun the autoload list.
+- When pldmgr is alive, the supervisor checks kstuff, ShadowMountPlus, and
+  ftpsrv with a read-only process scan and logs present/missing for each. A
+  missing service or failed scan exits `7` with `RESULT FAIL`. It does not
+  relaunch or repair them. pldmgr wake resets autoload status and restarts
+  HTTP, but it does not rerun the autoload list.
 - If pldmgr process exists but HTTP is not ready, the production supervisor
-  exits `4` and does not launch a duplicate. If the process scan fails, it
-  exits `5` and does not send. A startup duplicate or startup scan failure
-  exits `6` before arming.
+  exits `4` and does not launch a duplicate. If the pldmgr process scan
+  fails, it exits `5` and does not send. A startup duplicate or startup scan
+  failure exits `6` before arming.
 - Never stack two kstuff builds. The rest-safe kstuff-ng v1.06 build
   (`4774ca67…`) is a separate console test.
 
@@ -434,6 +478,10 @@ remove the tile, use PS5 Settings -> Storage and delete the app. The old
 `/data/elnino_autoloader/` path is untouched. `rs_jb_tile.py` does not
 uninstall the app. `elnino_autostart.py` is the older upstream v1.0.7 setup
 tool and is not used for the new tile install.
+
+Rollback preflights pldmgr version, no running game, and FTP only. It does
+not require kstuff, ShadowMountPlus, or the three autoload slots, so it
+remains usable to recover an incomplete stack.
 
 ## Offline test commands
 
@@ -457,6 +505,9 @@ bash retail-stack/tests/rs_jb_wake/run_tests.sh
 bash retail-stack/tests/rs_wake_supervisor/run_tests.sh
 bash retail-stack/tests/rs_jb_autoloader/run_tests.sh
 bash retail-stack/tests/c0_bundle/run_tests.sh
+bash retail-stack/tests/kdump_verify/run_tests.sh
+bash retail-stack/tests/rs_capabilities_v2/run_tests.sh
+bash chains/fontranges-1442/tests/run_tests.sh
 ```
 
 ## Session checklist
@@ -466,6 +517,7 @@ bash retail-stack/tests/c0_bundle/run_tests.sh
 - [ ] Session 3: LAN wrapper page test and stack verification — NOT YET RUN
 - [ ] Session 4: offline tile install, 20 cached files, marker, both autoload
       paths, one-tap test — NOT YET RUN
-- [ ] Session 5: production skip test, then harmless test-supervisor marker
-      test, then production default target — NOT YET RUN
+- [ ] Session 5: full-stack production skip PASS, then harmless
+      test-supervisor marker test, then production default target; minimal-stack
+      run must fail closed with exit 7 — NOT YET RUN
 - [ ] Fresh-boot comparison rows pass before any release claim — NOT YET RUN

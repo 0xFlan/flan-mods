@@ -16,11 +16,16 @@ this build yet. Follow `RUNBOOK.md` for the operator sessions.
   zero-tap cold-boot route for 14.42.
 - Rest Mode: userland `SIGCONT` wake supervisor only. It re-arms a pinned
   payload while RAM and elfldr survive. It does not survive cold boot,
-  power-off, panic, or storage repair. It is one-shot and does not repair
-  kstuff, ShadowMountPlus, or ftpsrv when pldmgr is alive. In the process list
-  it shows as `rs_wake_super.elf` (production) or `rs_wake_test.elf` (test).
+  power-off, panic, or storage repair. It is one-shot. When pldmgr is alive,
+  it checks read-only that kstuff, ShadowMountPlus, and ftpsrv are present; a
+  missing service or failed scan exits 7. It does not repair them. In the
+  process list it shows as `rs_wake_super.elf` (production) or
+  `rs_wake_test.elf` (test).
 - Stock kstuff `65bfd555…` has known Rest Mode risk with an open FPKG or
   game. Start Rest Mode tests with the harmless test target and no game/FPKG.
+- The 14.42 offsets are inherited from 14.40 and marked `calibrated:false`.
+  Several gadget entries are placeholders. The normal fast path does not use
+  those placeholder entries.
 - The pldmgr autoload list keeps the proven 65 s + 60 s waits for the first
   console tests. Readiness-based waits need console measurements first.
 - No claim is made for 14.42 kernel `.text` patching, retail XOM unlock,
@@ -33,10 +38,14 @@ this build yet. Follow `RUNBOOK.md` for the operator sessions.
    Script URLs have no `?v=` query strings, because AppCache keys are exact
    URLs.
 2. Checks the exact `PlayStation 5/14.42` user-agent token and firmware 14.42.
-3. Validates an optional `?pmurl=` value early, before the chain runs. A bad
+3. Rejects `?full=1`, `?debug=1`, and `?slow=1` with
+   `debug_path_unsupported` before chain scripts load. Only
+   `src/native/boot.fast.js` runs; `boot.original.js` stays cached for
+   AppCache compatibility.
+4. Validates an optional `?pmurl=` value early, before the chain runs. A bad
    value stops with `bad_pmurl`.
-4. Runs the pinned El Nino chain. No browser network telemetry is sent.
-5. Waits for elfldr on `127.0.0.1:9021` by bounded HTTP probe. If the probe
+5. Runs the pinned El Nino chain. No browser network telemetry is sent.
+6. Waits for elfldr on `127.0.0.1:9021` by bounded HTTP probe. If the probe
    times out on the cached page, it records `probe_ok=false`, waits a bounded
    fallback delay (HTTP default 500 ms, or `?plddelay=<ms>`), then makes one
    top-level navigation. HTTPS pages skip the probe (loopback fetch is
@@ -44,9 +53,9 @@ this build yet. Follow `RUNBOOK.md` for the operator sessions.
    `?plddelay=<ms>`. Other non-HTTP pages wait a fixed 1000 ms and ignore
    `?plddelay`. Missing `fetch` also uses the HTTP fallback delay; it does not
    spin.
-6. Navigates at top level to
+7. Navigates at top level to
    `http://127.0.0.1:9021/?uri=file%3A%2Fdata%2Frs%2Fpayloads%2Fautoload.elf`.
-7. Shows one compact `#rs-result` row with stage, status, URI, and timings.
+8. Shows one compact `#rs-result` row with stage, status, URI, and timings.
    A probe-timeout fallback row has `ok=true`, `probe_ok=false`,
    `fallback=true`, and `error=null`.
 
@@ -66,6 +75,9 @@ a download test. An HTTP host must serve the ELF uncompressed with a real
 | `retail-stack/tools/rs_jb_serve.py` | Host LAN static page server with uncompressed ELF test route | MIT |
 | `retail-stack/tools/rs_jb_tile.py` | Host upload, load, and verify for the offline tile installer | MIT |
 | `retail-stack/tools/rs_jb_wake.py` | Host pldmgr-based staging/load and log reader for the wake supervisor | MIT |
+| `retail-stack/tools/rs_jb_health.py` | Shared host stack-health policy for baseline and preflight checks | MIT |
+| `retail-stack/tools/kdump_verify.py` | Offline 14.42/14.40 kernel-data dump verifier; record-only PAID/security checks, never marks layers ready | MIT |
+| `retail-stack/tools/kdump_k2_verify.py` | Offline host-only K2 scalar readback verifier; no console, kernel text bytes, or writes | MIT |
 | `retail-stack/tools/elnino_autostart.py` | Older upstream v1.0.7 setup tool; not used for new tile install | MIT |
 | `retail-stack/build/jailbreak-1442/` | Generated build outputs and sidecars | build output |
 
@@ -80,6 +92,12 @@ The offline installer links libmicrohttpd 1.0.1 statically. Its
 LGPL-2.1-or-later relinking and source-offer duty is recorded as a release
 blocker for binary distribution in `retail-stack/LICENSE-MATRIX.md`.
 
+`kdump_verify.py` checks the local data-only 14.42/14.40 kernel dumps. It
+treats PAID and `security_flags` as record-only and never marks an exploit
+layer ready. `kdump_k2_verify.py` checks a future host-supplied scalar K2
+readback. It never contacts the console, reads kernel `.text`, writes memory,
+or changes readiness. Both are offline host checks only.
+
 ## Pinned assets and outputs
 
 | Item | Size (bytes) | SHA-256 |
@@ -87,8 +105,8 @@ blocker for binary distribution in `retail-stack/LICENSE-MATRIX.md`.
 | `payloads/autoload.elf` (both trees) | 2,961,104 | `33a76cb08647876d16524e0bae8253b90e507b45f159bb41dd7e894885851529` |
 | `elfldr.elf` | 394,480 | `64f883bd4270f5d265df0761913db550dbe9e8910169e2e637033ed954bebea5` |
 | `payloads/pldmgr_v0.6.6.elf` | 2,845,144 | `a8034055d6f9beaf4dffa4601d6505172579ab0c5f16874966f3bae89efce39f` |
-| `build/.../autoloader/rs-elnino-autoloader.elf` | 2,770,176 | `0bc9b0e0f2becb23f0bc9e33fe4999f277cfc9f665ca40f25eec4eb4294a280c` |
-| `build/.../wake/rs_wake_supervisor.elf` | 154,616 | `8e56186258af3758d5b9ab26d237aac9d780a0c1a8511d7cb91a947bcf9005e7` |
+| `build/.../autoloader/rs-elnino-autoloader.elf` | 2,770,176 | `ae184e9d9928980c1aee5d2256d381ec603e46469609ead5b258cb1c9fbe21c1` |
+| `build/.../wake/rs_wake_supervisor.elf` | 154,664 | `ac3323823811f55bbea49fe3d54efa3c4db7551177b7ab33e4d692b8125a82f8` |
 | `build/.../wake/rs_wake_supervisor_test.elf` | 137,936 | `a310c4387f9c43e1b72638d687e7b3fcc551b7784074b06006b2f924c2d80c06` |
 | `build/.../wake/rs_wake_target.elf` | 112,416 | `e507a280386b8a915fee637cee3261e9eff9d21bf527130999c83b960ad85699` |
 
@@ -96,7 +114,8 @@ Each build output has a `.sha256` sidecar under
 `retail-stack/build/jailbreak-1442/`.
 
 The offline installer is version `1.0.7-rs1`. It caches 20 wrapper files,
-including `src/poc/payload.js` for the debug/full path. At installer startup it
+including `src/poc/payload.js` for cache compatibility; the 14.42 wrapper
+rejects debug/full URLs. At installer startup it
 safely writes the embedded autoloader to both
 `/data/elnino_autoloader/autoload.elf` and `/data/rs/payloads/autoload.elf`,
 and removes any stale `/data/rs/payloads/tile-version` marker. It writes
@@ -113,7 +132,7 @@ Key wrapper file hashes:
 
 - `index.html`: `2bd6e9bdf7e95e0eaab3f49b9e537f7aaae13bc3c3affe0d73c8477e2e3c9d82`
 - `src/core.js`: `db4e5ef6ed537aed39f6ec32b49233271770a58f6ba3b97b92d9d25ece12b274`
-- `src/main.js`: `643423a8e44174de9f2589854d9eb80d41b1ad8df994ca5c13f5eca60f692a9d`
+- `src/main.js`: `e1bfb6a38396bce6ceaddb6f1b470497acb2a9b4cbe57260a49661f463cd3881`
 - `src/rs_handoff.js`: `8d699169e2ae7040c2dc8c8f9fd1a4c505c35e29807fd8264863d3b42e5e428f`
 - `src/webkit/arw.js`: `22430ff58024b716789b0dffc691e2be642f3ebe63ba6af93816cff81498beff`
 - `src/webkit/fontranges-entry.js`: `22fc10a0e83dc0ae3903c0c178d449b7affb7917f8e13d26e8a42c8737dc3f8f`
@@ -133,7 +152,8 @@ bash retail-stack/tests/run_all.sh
 
 The suites cover the wrapper page, full build tree, staging tool, benchmark
 tool, LAN server, tile tool, wake deployment tool, wake supervisor, offline
-autoloader, and C0 bundle. `run_all.sh` auto-discovers each
+autoloader, C0 bundle, kernel-data dump verifiers, and capability validator.
+`run_all.sh` auto-discovers each
 `tests/*/run_tests.sh`; read the runner output for the current test counts.
 
 Rebuild the offline installer after any wrapper change:

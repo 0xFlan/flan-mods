@@ -7,6 +7,8 @@ format. The package format and all rules are defined in
 **Status:** host-tested only. The library is not linked into the console
 loader yet, has no console test, and never executes converted Windows code.
 Tests run on the computer with AddressSanitizer and UndefinedBehaviorSanitizer.
+A starter import resolver and Win32/ViceHook table that plugs into
+`map_image` is in [`pcm/shim/`](../shim/README.md) (also host-tested only).
 
 ## What it does
 

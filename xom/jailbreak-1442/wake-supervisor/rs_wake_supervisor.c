@@ -763,6 +763,48 @@ static int process_name_scan(const char *name, pid_t *out_pid, int exclude_self)
 }
 
 #ifndef RS_WAKE_TEST_TARGET
+static const char *process_scan_label(int scan)
+{
+    if (scan == PROCESS_SCAN_FOUND) {
+        return "present";
+    }
+    if (scan == PROCESS_SCAN_ABSENT) {
+        return "missing";
+    }
+    return "scan_error";
+}
+
+/* Read-only service health gate for the pldmgr-alive skip path.
+ * Returns 0 only when all three services are present; a missing service or
+ * a failed scan logs RESULT FAIL and returns the expected exit code 7. */
+static int report_skip_service_health(void)
+{
+    int kstuff_scan = process_name_scan("kstuff.elf", NULL, 1);
+    int shadow_scan = process_name_scan("shadowmountplus.elf", NULL, 1);
+    int ftpsrv_scan = process_name_scan("ftpsrv.elf", NULL, 1);
+
+    if (kstuff_scan == PROCESS_SCAN_ERROR ||
+        shadow_scan == PROCESS_SCAN_ERROR ||
+        ftpsrv_scan == PROCESS_SCAN_ERROR) {
+        log_line("RESULT FAIL action=skip skip=pldmgr_alive pldmgr=0.6.6 elfldr=ready error=service_scan_failed kstuff=%s shadowmountplus=%s ftpsrv=%s exit=7",
+                 process_scan_label(kstuff_scan),
+                 process_scan_label(shadow_scan),
+                 process_scan_label(ftpsrv_scan));
+        return 7;
+    }
+    if (kstuff_scan == PROCESS_SCAN_ABSENT ||
+        shadow_scan == PROCESS_SCAN_ABSENT ||
+        ftpsrv_scan == PROCESS_SCAN_ABSENT) {
+        log_line("RESULT FAIL action=skip skip=pldmgr_alive pldmgr=0.6.6 elfldr=ready error=service_missing kstuff=%s shadowmountplus=%s ftpsrv=%s exit=7",
+                 process_scan_label(kstuff_scan),
+                 process_scan_label(shadow_scan),
+                 process_scan_label(ftpsrv_scan));
+        return 7;
+    }
+    log_line("RESULT PASS action=skip skip=pldmgr_alive pldmgr=0.6.6 elfldr=ready kstuff=present shadowmountplus=present ftpsrv=present exit=0");
+    return 0;
+}
+
 /* Find pldmgr.elf in KERN_PROC_ALL.  The return value is tri-state:
  * PROCESS_SCAN_FOUND, PROCESS_SCAN_ABSENT, or PROCESS_SCAN_ERROR. */
 __attribute__((unused))
@@ -999,8 +1041,7 @@ int main(void)
          * ambiguous-state failure instead of duplicating it. */
         if (pldmgr_alive_wait(RS_WAKE_PLDMGR_POLL_MS)) {
             if (elfldr_ready) {
-                log_line("RESULT PASS action=skip skip=pldmgr_alive pldmgr=0.6.6 elfldr=ready exit=0");
-                exit_code = 0;
+                exit_code = report_skip_service_health();
             } else {
                 log_line("RESULT FAIL action=skip skip=pldmgr_alive error=elfldr_not_ready pldmgr=0.6.6 exit=2");
                 exit_code = 2;

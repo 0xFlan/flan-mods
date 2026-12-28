@@ -202,9 +202,12 @@ limits:
 ## What it does not do yet
 
 - No console loader integration and no execution of converted images.
-- No Win32, ViceHook or VISE runtime shims yet. A package only records which
-  API keys each image needs. The compatibility database says which keys are
-  planned or known from the API surface audit, not that a shim exists now.
+- The Win32 and ViceHook shim layer is only a host-tested starter in
+  [`pcm/shim/`](../../pcm/shim/README.md). It has no file APIs yet and does not
+  implement the gaps listed in the compatibility report. A package only
+  records which API keys each image needs. The compatibility database says
+  which keys are planned or known from the API surface audit, not that a shim
+  exists now.
 - Nested `.asi` / `.dll` files (for example under `VISE/plugins/`) are not
   converted as images; they are packed as `plugin` files.
 - Zip archives are not unpacked; `.zip` files are packed as assets.

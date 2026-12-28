@@ -24,6 +24,7 @@ SCHEMA_CHECK = "rs-c0-check/1"
 REGISTRY_ID = "14.42-c0-entry-only-r231233"
 FIRMWARE = "14.42"
 UA_EXACT = "PlayStation 5/14.42"
+UA_TOKEN_RE = re.compile(r"(?:^|[^0-9A-Za-z_])PlayStation 5/14\.42(?![0-9A-Za-z_]|\.\d)")
 FW_HEX = "0x14420001"
 KERNEL_BUILD = "r231233/releases/14.42 Dec 10 2026 11:49:12"
 KERNEL_BUILD_OFFSET = "0xdd4380"
@@ -57,7 +58,7 @@ PINNED = {
     "dump14.42_bytes": 51920896,
     "dump14.40_stale_sha256": "18d1d823863b66d86ed6303cf5b2785cdce1cafc75ca4dd13db20ab1515cd83a",
     "calibration14.42_sha256": "426528ffa8155ba92f55727b51cf28ddb50268997386c291a39ebcf97da6fc83",
-    "t2_reference_elf_sha256": "f16fcb74586fd7a24fea413d8d2374b817a6d05be7fe50b68f7c156342868b33",
+    "t2_reference_elf_sha256": "3a810d65aafe95d4a569a87009909ba46b016f9759673da0d7efc1c08ec3e0bb",
 }
 
 EXPECTED_OFFSETS = {
@@ -226,8 +227,212 @@ def read_json(path: Path) -> Any:
 
 
 def strip_js_comments(source: str) -> str:
-    out = re.sub(r"/\*[\s\S]*?\*/", "", source)
-    return re.sub(r"//[^\n]*", "", out)
+    """Remove JS comments without touching strings, templates, or regexes.
+
+    Fail closed with JS_LEX_ERROR for unterminated comments/literals.  This is
+    a small lexer for the audit, not a full JavaScript parser.
+    """
+    if not isinstance(source, str):
+        fail("JS_LEX_ERROR", "JavaScript source must be text")
+
+    out: list[str] = []
+    n = len(source)
+    state = {"last": "start", "last_word": ""}
+    regex_prefix_keywords = {
+        "return", "throw", "case", "delete", "void", "typeof", "instanceof",
+        "in", "of", "new", "do", "else", "yield", "await",
+    }
+    # A regex literal can start a statement after a control-flow condition.
+    # Track the keyword before each `(` so closing that condition restores the
+    # statement-start state instead of the ordinary expression-ending state.
+    control_paren_keywords = {"if", "while", "for", "with", "switch", "catch"}
+    paren_is_control: list[bool] = []
+
+    def lex_fail(message: str) -> None:
+        fail("JS_LEX_ERROR", message)
+
+    def emit(text: str) -> None:
+        out.append(text)
+
+    def is_ident_start(ch: str) -> bool:
+        return ch.isalpha() or ch in "_$"
+
+    def is_ident_cont(ch: str) -> bool:
+        return ch.isalnum() or ch in "_$"
+
+    def scan_string(start: int, quote: str) -> int:
+        i = start + 1
+        while i < n:
+            ch = source[i]
+            if ch == "\\":
+                if i + 1 >= n:
+                    lex_fail("unterminated escape in string literal")
+                i += 2
+                continue
+            if ch == quote:
+                i += 1
+                emit(source[start:i])
+                state["last"] = "value"
+                state["last_word"] = ""
+                return i
+            if ch in "\r\n":
+                lex_fail("unterminated string literal")
+            i += 1
+        lex_fail("unterminated string literal")
+        return n
+
+    def scan_regex(start: int) -> int:
+        i = start + 1
+        in_class = False
+        while i < n:
+            ch = source[i]
+            if ch == "\\":
+                if i + 1 >= n or source[i + 1] in "\r\n":
+                    lex_fail("unterminated escape in regex literal")
+                i += 2
+                continue
+            if ch in "\r\n":
+                lex_fail("unterminated regex literal")
+            if in_class:
+                if ch == "]":
+                    in_class = False
+                i += 1
+                continue
+            if ch == "[":
+                in_class = True
+                i += 1
+                continue
+            if ch == "/":
+                i += 1
+                while i < n and source[i].isalpha():
+                    i += 1
+                emit(source[start:i])
+                state["last"] = "value"
+                state["last_word"] = ""
+                return i
+            i += 1
+        lex_fail("unterminated regex literal")
+        return n
+
+    def scan_template(start: int) -> int:
+        emit("`")
+        i = start + 1
+        while i < n:
+            ch = source[i]
+            if ch == "\\":
+                if i + 1 >= n:
+                    lex_fail("unterminated escape in template literal")
+                emit(source[i:i + 2])
+                i += 2
+                continue
+            if ch == "`":
+                emit("`")
+                i += 1
+                state["last"] = "value"
+                state["last_word"] = ""
+                return i
+            if ch == "$" and i + 1 < n and source[i + 1] == "{":
+                emit("${")
+                i += 2
+                state["last"] = "punct"
+                state["last_word"] = ""
+                i = scan_code(i, stop_on_brace=True, depth=1)
+                continue
+            emit(ch)
+            i += 1
+        lex_fail("unterminated template literal")
+        return n
+
+    def scan_code(start: int, stop_on_brace: bool = False, depth: int = 0) -> int:
+        i = start
+        while i < n:
+            ch = source[i]
+            if ch in "'\"":
+                i = scan_string(i, ch)
+                continue
+            if ch == "`":
+                i = scan_template(i)
+                continue
+            if ch == "/" and i + 1 < n and source[i + 1] == "/":
+                j = source.find("\n", i + 2)
+                if j < 0:
+                    i = n
+                else:
+                    emit("\n")
+                    i = j + 1
+                continue
+            if ch == "/" and i + 1 < n and source[i + 1] == "*":
+                j = source.find("*/", i + 2)
+                if j < 0:
+                    lex_fail("unterminated block comment")
+                emit(" " + "\n" * source.count("\n", i, j + 2))
+                i = j + 2
+                continue
+            if ch == "/":
+                if state["last"] in ("start", "punct", "keyword"):
+                    i = scan_regex(i)
+                else:
+                    emit("/")
+                    state["last"] = "punct"
+                    i += 1
+                continue
+            if ch.isspace():
+                emit(ch)
+                i += 1
+                continue
+            if is_ident_start(ch):
+                token_start = i
+                i += 1
+                while i < n and is_ident_cont(source[i]):
+                    i += 1
+                word = source[token_start:i]
+                emit(word)
+                state["last"] = "keyword" if word in regex_prefix_keywords else "value"
+                state["last_word"] = word
+                continue
+            if ch.isdigit():
+                token_start = i
+                i += 1
+                while i < n and (source[i].isalnum() or source[i] in "._"):
+                    i += 1
+                emit(source[token_start:i])
+                state["last"] = "value"
+                state["last_word"] = ""
+                continue
+            emit(ch)
+            i += 1
+            if ch == "(":
+                paren_is_control.append(state["last_word"] in control_paren_keywords)
+                state["last"] = "punct"
+                state["last_word"] = ""
+            elif ch == "{":
+                if stop_on_brace:
+                    depth += 1
+                state["last"] = "punct"
+                state["last_word"] = ""
+            elif ch == "}":
+                state["last"] = "punct"
+                state["last_word"] = ""
+                if stop_on_brace:
+                    depth -= 1
+                    if depth == 0:
+                        return i
+            elif ch == ")":
+                is_control = paren_is_control.pop() if paren_is_control else False
+                state["last"] = "punct" if is_control else "value"
+                state["last_word"] = ""
+            elif ch == "]":
+                state["last"] = "value"
+                state["last_word"] = ""
+            else:
+                state["last"] = "punct"
+                state["last_word"] = ""
+        if stop_on_brace and depth > 0:
+            lex_fail("unterminated template expression")
+        return i
+
+    scan_code(0)
+    return "".join(out)
 
 
 def inline_scripts(html: str) -> list[str]:
@@ -259,9 +464,19 @@ def static_audit_entry(entry_source: str, index_source: str) -> list[tuple[str, 
     def add(code: str, message: str) -> None:
         errors.append((code, message))
 
-    entry_code = strip_js_comments(entry_source)
+    def strip_for_audit(label: str, source: str) -> str:
+        try:
+            return strip_js_comments(source)
+        except C0CheckError as exc:
+            add("JS_LEX_ERROR", f"{label}: {exc.message}")
+            return ""
+
+    entry_code = strip_for_audit("entry.js", entry_source)
     scripts = inline_scripts(index_source)
-    inline_code = "\n".join(strip_js_comments(script) for script in scripts)
+    inline_code = "\n".join(
+        strip_for_audit(f"index.inline[{index}]", script)
+        for index, script in enumerate(scripts)
+    )
     all_code = entry_code + "\n" + inline_code
     entry_norm = norm_ws(entry_code)
 
@@ -383,7 +598,11 @@ def static_audit_entry(entry_source: str, index_source: str) -> list[tuple[str, 
         rop_body = entry_source[rop_start:rop_end]
         if len(re.findall(r"\bP\s*\(", rop_body)) != 28:
             add("ROP_LAYOUT", "buildRopQwords must contain exactly 28 P(...) qwords")
-        rop_norm = norm_ws(strip_js_comments(rop_body))
+        try:
+            rop_norm = norm_ws(strip_js_comments(rop_body))
+        except C0CheckError as exc:
+            add("JS_LEX_ERROR", f"entry.js ROP body: {exc.message}")
+            rop_norm = ""
         clean_tail = (
             "P(G(offsets.wk_pop_r14_ret)); P(U + BigInt(active.objects.sf)); "
             "P(G(offsets.wk_pop_rcx_ret)); P(G(offsets.wk_leave_ret)); "
@@ -550,7 +769,7 @@ def validate_approval(
     ua_observed = console_state.get("ua_observed")
     if placeholder(ua_observed):
         missing.append("approval.console_state.ua_observed")
-    elif not isinstance(ua_observed, str) or UA_EXACT not in ua_observed:
+    elif not isinstance(ua_observed, str) or UA_TOKEN_RE.search(ua_observed) is None:
         fail("APPROVAL_PIN_MISMATCH", "approval.console_state.ua_observed must contain exact UA token")
     loader_versions = console_state.get("existing_loader_versions")
     if loader_versions is None:

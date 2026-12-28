@@ -215,6 +215,225 @@ def _tail_text(data: Optional[bytes], lines: int) -> list[str]:
     return text.splitlines()[-lines:]
 
 
+def _wake_result_empty(**extra: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "ok": False,
+        "found": False,
+        "status": None,
+        "action": None,
+        "skip": None,
+        "error": None,
+        "exit": None,
+        "pldmgr": None,
+        "elfldr": None,
+        "kstuff": None,
+        "shadowmountplus": None,
+        "ftpsrv": None,
+        "fields": {},
+        "line": None,
+        "error_code": None,
+        "message": None,
+    }
+    out.update(extra)
+    return out
+
+
+def parse_wake_result(log_data: Optional[bytes | str]) -> dict[str, Any]:
+    """Parse the latest complete RESULT line after the latest start/resume block.
+
+    Pure parser: no I/O.  Stale RESULT lines from older blocks are ignored.  A
+    later start or resume block without a RESULT fails closed instead of
+    falling back to an older PASS line.
+    """
+    if log_data is None:
+        return _wake_result_empty(
+            error_code="WAKE_RESULT_MISSING", message="wake log is unavailable"
+        )
+    if isinstance(log_data, bytes):
+        text = log_data.decode("utf-8", "replace")
+    elif isinstance(log_data, str):
+        text = log_data
+    else:
+        return _wake_result_empty(
+            error_code="WAKE_RESULT_MALFORMED", message="wake log is not text"
+        )
+
+    lines = text.splitlines()
+    last_start = -1
+    last_resume = -1
+    for index, raw in enumerate(lines):
+        line = raw.strip()
+        if line.startswith("=== rs_wake_supervisor start"):
+            last_start = index
+        if re.match(r"^resume\s+count=1(?:\s|$)", line):
+            last_resume = index
+
+    floor = max(last_start, last_resume)
+    candidate_index = -1
+    for index in range(len(lines) - 1, floor, -1):
+        line = lines[index].strip()
+        if line == "RESULT" or line.startswith("RESULT "):
+            candidate_index = index
+            break
+
+    if candidate_index < 0:
+        if last_resume >= 0 and last_resume >= last_start:
+            return _wake_result_empty(
+                error_code="WAKE_RESULT_TRUNCATED",
+                message="latest resume block has no RESULT line",
+            )
+        if last_start >= 0:
+            return _wake_result_empty(
+                error_code="WAKE_RESULT_MISSING",
+                message="latest start block has no RESULT line",
+            )
+        return _wake_result_empty(
+            error_code="WAKE_RESULT_MISSING", message="no RESULT line found"
+        )
+
+    candidate = lines[candidate_index].strip()
+    tokens = candidate.split()
+    if len(tokens) < 3 or tokens[0] != "RESULT" or tokens[1] not in ("PASS", "FAIL"):
+        return _wake_result_empty(
+            found=True,
+            line=candidate,
+            error_code="WAKE_RESULT_MALFORMED",
+            message="RESULT line has no PASS/FAIL status",
+        )
+
+    status = tokens[1]
+    fields: dict[str, str] = {}
+    for token in tokens[2:]:
+        if "=" not in token:
+            return _wake_result_empty(
+                found=True,
+                line=candidate,
+                error_code="WAKE_RESULT_MALFORMED",
+                message=f"RESULT token has no key=value pair: {token!r}",
+            )
+        key, value = token.split("=", 1)
+        if (
+            not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)
+            or not value
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+        ):
+            return _wake_result_empty(
+                found=True,
+                line=candidate,
+                error_code="WAKE_RESULT_MALFORMED",
+                message=f"RESULT token is malformed: {token!r}",
+            )
+        if key in fields:
+            return _wake_result_empty(
+                found=True,
+                line=candidate,
+                error_code="WAKE_RESULT_MALFORMED",
+                message=f"RESULT key is duplicated: {key!r}",
+            )
+        fields[key] = value
+
+    if "action" not in fields or not fields["action"]:
+        return _wake_result_empty(
+            found=True,
+            line=candidate,
+            error_code="WAKE_RESULT_MALFORMED",
+            message="RESULT line has no action field",
+        )
+    if "exit" not in fields:
+        return _wake_result_empty(
+            found=True,
+            line=candidate,
+            error_code="WAKE_RESULT_MALFORMED",
+            message="RESULT line has no exit field",
+        )
+    if not re.fullmatch(r"[0-9]{1,3}", fields["exit"]):
+        return _wake_result_empty(
+            found=True,
+            line=candidate,
+            error_code="WAKE_RESULT_MALFORMED",
+            message=f"RESULT exit is not a number: {fields['exit']!r}",
+        )
+    exit_code = int(fields["exit"])
+    if exit_code > 255:
+        return _wake_result_empty(
+            found=True,
+            line=candidate,
+            error_code="WAKE_RESULT_MALFORMED",
+            message=f"RESULT exit is out of range: {exit_code}",
+        )
+    if (status == "PASS" and exit_code != 0) or (status == "FAIL" and exit_code == 0):
+        return _wake_result_empty(
+            found=True,
+            line=candidate,
+            error_code="WAKE_RESULT_MALFORMED",
+            message=f"RESULT {status} disagrees with exit={exit_code}",
+        )
+    if status == "PASS":
+        if "error" in fields:
+            return _wake_result_empty(
+                found=True,
+                line=candidate,
+                error_code="WAKE_RESULT_MALFORMED",
+                message="RESULT PASS must not contain an error field",
+            )
+        missing_values = sorted(
+            key for key, value in fields.items() if value == "missing"
+        )
+        if missing_values:
+            return _wake_result_empty(
+                found=True,
+                line=candidate,
+                error_code="WAKE_RESULT_MALFORMED",
+                message=(
+                    "RESULT PASS cannot report missing values: "
+                    + ", ".join(missing_values)
+                ),
+            )
+        if fields.get("action") == "skip":
+            required = {
+                "skip": "pldmgr_alive",
+                "pldmgr": "0.6.6",
+                "elfldr": "ready",
+                "kstuff": "present",
+                "shadowmountplus": "present",
+                "ftpsrv": "present",
+            }
+            bad = [
+                key for key, expected in required.items()
+                if fields.get(key) != expected
+            ]
+            if bad:
+                return _wake_result_empty(
+                    found=True,
+                    line=candidate,
+                    error_code="WAKE_RESULT_MALFORMED",
+                    message=(
+                        "RESULT PASS action=skip is incomplete, legacy, or "
+                        "inconsistent: " + ", ".join(bad)
+                    ),
+                )
+
+    result: dict[str, Any] = {
+        "ok": True,
+        "found": True,
+        "status": status,
+        "action": fields.get("action"),
+        "skip": fields.get("skip"),
+        "error": fields.get("error"),
+        "exit": exit_code,
+        "pldmgr": fields.get("pldmgr"),
+        "elfldr": fields.get("elfldr"),
+        "kstuff": fields.get("kstuff"),
+        "shadowmountplus": fields.get("shadowmountplus"),
+        "ftpsrv": fields.get("ftpsrv"),
+        "fields": fields,
+        "line": candidate,
+        "error_code": None,
+        "message": None,
+    }
+    return result
+
+
 def _require_ftp_reachable(console: Any) -> None:
     """Prove FTP is reachable before a mutation. Missing probe file is OK."""
     console.ftp_read(validate_remote_path(PLDMGR_PROBE_PATH), max_bytes=1024)
@@ -282,6 +501,10 @@ def inspect_wake_state(
     target_raw, target_log_error = _read_optional(console, WAKE_TARGET_LOG_PATH)
     wake_lines = _tail_text(wake_raw, lines)
     target_log_lines = _tail_text(target_raw, lines)
+    wake_result = parse_wake_result(wake_raw)
+    if wake_error and not wake_result.get("ok"):
+        wake_result = dict(wake_result)
+        wake_result["log_error"] = wake_error
 
     error_codes = []
     for item in (target_status, autoload_status):
@@ -306,6 +529,9 @@ def inspect_wake_state(
         "autoload": autoload_status,
         "autoload_ok": bool(autoload_status.get("matches")),
         "target_ok": bool(target_status.get("matches")),
+        "wake_result": wake_result,
+        "wake_result_ok": bool(wake_result.get("ok")),
+        "wake_result_status": wake_result.get("status"),
         "logs": {
             "wake_log": {
                 "path": WAKE_LOG_PATH,
@@ -774,6 +1000,15 @@ def _print_status_text(result: dict[str, Any]) -> None:
         "WRONG" if autoload.get("present") else (autoload.get("error") or "missing")
     )
     print(f"Autoload {AUTOLOAD_PATH}: {autoload_state}")
+    wake_result = result.get("wake_result") or {}
+    if wake_result.get("ok"):
+        print(
+            f"Wake result: {wake_result['status']} action={wake_result.get('action')} "
+            f"exit={wake_result.get('exit')}"
+        )
+    else:
+        detail = wake_result.get("error_code") or "missing"
+        print(f"Wake result: {detail} (not PASS)")
     for key, title in (("wake_log", "wake log"), ("target_log", "target log")):
         log = result["logs"][key]
         print(f"--- {title}: {log['path']} ---")
@@ -797,6 +1032,15 @@ def cmd_status(console: Any, args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
         _print_status_text(result)
+    if getattr(args, "require_pass", False):
+        wake_result = result.get("wake_result") or {}
+        if not wake_result.get("ok") or wake_result.get("status") != "PASS":
+            code = wake_result.get("error_code") or "WAKE_RESULT_NOT_PASS"
+            message = wake_result.get("message") or (
+                f"latest wake result is {wake_result.get('status')!r}"
+            )
+            print(f"ERROR: WAKE_RESULT_NOT_PASS: {code}: {message}", file=sys.stderr)
+            return 1
     return 0
 
 
@@ -858,6 +1102,10 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument(
         "--lines", type=int, default=5,
         help="log tail lines shown in status (default 5)",
+    )
+    status.add_argument(
+        "--require-pass", action="store_true",
+        help="exit nonzero unless the latest wake RESULT is PASS",
     )
     status.set_defaults(func=cmd_status)
 

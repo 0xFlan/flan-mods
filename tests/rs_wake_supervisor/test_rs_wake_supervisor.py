@@ -139,7 +139,11 @@ class WakeSupervisorTests(unittest.TestCase):
         self.assertIn("pldmgr_status_is_200", source)
         self.assertIn("strcmp(body, RS_WAKE_PLDMGR_BODY) == 0", source)
         self.assertNotIn("RS_WAKE_PLDMGR_NEEDLE", source)
-        self.assertIn("RESULT PASS action=skip skip=pldmgr_alive pldmgr=0.6.6 elfldr=ready exit=0", source)
+        self.assertIn(
+            "RESULT PASS action=skip skip=pldmgr_alive pldmgr=0.6.6 elfldr=ready "
+            "kstuff=present shadowmountplus=present ftpsrv=present exit=0",
+            source,
+        )
         self.assertIn("RESULT FAIL action=skip skip=pldmgr_alive error=elfldr_not_ready", source)
         self.assertIn("pldmgr_process_alive", source)
         self.assertIn("skip=pldmgr_process_alive error=pldmgr_http_not_ready", source)
@@ -152,6 +156,37 @@ class WakeSupervisorTests(unittest.TestCase):
         self.assertIn("PROCESS_SCAN_ERROR", source)
         self.assertIn("skip=pldmgr_scan error=pldmgr_scan_failed", source)
         self.assertIn("exit=5", source)
+
+    def test_skip_path_reports_stack_service_health(self):
+        source = (SUP_DIR / "rs_wake_supervisor.c").read_text(encoding="utf-8")
+        self.assertIn('process_name_scan("kstuff.elf", NULL, 1)', source)
+        self.assertIn('process_name_scan("shadowmountplus.elf", NULL, 1)', source)
+        self.assertIn('process_name_scan("ftpsrv.elf", NULL, 1)', source)
+        self.assertIn("error=service_missing", source)
+        self.assertIn("error=service_scan_failed", source)
+        self.assertIn("kstuff=%s shadowmountplus=%s ftpsrv=%s exit=7", source)
+        self.assertIn('return "present";', source)
+        self.assertIn('return "missing";', source)
+        self.assertIn('return "scan_error";', source)
+        self.assertNotIn("relaunch", source.split("process_scan_label", 1)[1].split("pldmgr_status_is_200", 1)[0])
+
+    def test_skip_service_failure_exits_seven(self):
+        source = (SUP_DIR / "rs_wake_supervisor.c").read_text(encoding="utf-8")
+        skip_block = source.split("if (pldmgr_alive_wait(RS_WAKE_PLDMGR_POLL_MS))", 1)[1]
+        skip_block = skip_block.split("do_send = 0;", 1)[0]
+        self.assertIn("exit_code = report_skip_service_health();", skip_block)
+        helper = source.split("static int report_skip_service_health(void)", 1)[1]
+        helper = helper.split("/* Find pldmgr.elf", 1)[0]
+        self.assertEqual(helper.count("return 7;"), 2)
+        self.assertIn("return 0;", helper)
+        self.assertNotIn("exit_code = 0;", helper)
+        self.assertLess(helper.index("error=service_scan_failed"), helper.index("RESULT PASS action=skip"))
+        self.assertLess(helper.index("error=service_missing"), helper.index("RESULT PASS action=skip"))
+
+    def test_host_service_health_behavior_is_wired(self):
+        runner = (RETAIL / "tests" / "rs_wake_supervisor" / "run_tests.sh").read_text(encoding="utf-8")
+        self.assertIn("test_service_health.c", runner)
+        self.assertTrue((RETAIL / "tests" / "rs_wake_supervisor" / "test_service_health.c").is_file())
 
     def test_supervisor_sets_process_names_and_blocks_duplicates(self):
         source = (SUP_DIR / "rs_wake_supervisor.c").read_text(encoding="utf-8")
@@ -210,7 +245,9 @@ class WakeSupervisorTests(unittest.TestCase):
         self.assertIn("not automatically re-armed", readme)
         self.assertIn("Skip-path test first", readme)
         self.assertIn("rs_wake_supervisor_test.elf", readme)
-        self.assertIn("does **not** check or relaunch", readme)
+        self.assertIn("does **not**\n  relaunch or repair", readme)
+        self.assertIn("error=service_missing", readme)
+        self.assertIn("exit 7", readme)
         self.assertIn("stock kstuff", readme)
 
     def test_sha256_sidecars(self):

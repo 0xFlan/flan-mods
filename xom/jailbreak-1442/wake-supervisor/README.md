@@ -27,6 +27,10 @@ make sha256              # builds all three and writes .sha256 sidecars
 make host-check          # syntax check only
 ```
 
+Host tests run with `bash retail-stack/tests/rs_wake_supervisor/run_tests.sh`.
+They include the SHA-256 self-test and a host behavioral test of the
+read-only service-health scan and exit-7 branches.
+
 Outputs go to `retail-stack/build/jailbreak-1442/wake/` (build outputs are
 not source files and are gitignored):
 
@@ -66,8 +70,15 @@ arming `SIGCONT`.
    HTTP/1.0 `GET /version` attempts (one 3 s poll budget, 750 ms per attempt;
    header `X-PLDMGR-Request: 1`). A live answer must be HTTP 200 with an
    exact trimmed body `0.6.6`. No substring match is accepted.
-   - pldmgr answers exactly `0.6.6` and elfldr is ready: log
-     `skip=pldmgr_alive` and exit 0; no duplicate launch.
+   - pldmgr answers exactly `0.6.6` and elfldr is ready: scan the process list
+     for `kstuff.elf`, `shadowmountplus.elf`, and `ftpsrv.elf` with a bounded
+     read-only `KERN_PROC_ALL` scan. If all three are present, log
+     `RESULT PASS action=skip skip=pldmgr_alive pldmgr=0.6.6 elfldr=ready
+     kstuff=present shadowmountplus=present ftpsrv=present exit=0` and exit 0;
+     no duplicate launch. If any service is missing, log
+     `RESULT FAIL action=skip skip=pldmgr_alive ... error=service_missing ...
+     exit=7` and exit 7. If the scan fails, log `error=service_scan_failed` and
+     exit 7. The supervisor does not relaunch or repair services.
    - pldmgr answers exactly `0.6.6` but elfldr is not ready: log
      `RESULT FAIL action=skip skip=pldmgr_alive error=elfldr_not_ready` and
      exit 2. It does not claim PASS.
@@ -91,7 +102,8 @@ arming `SIGCONT`.
 Exit codes: 0 sent or skipped, 1 startup/log/verify error, 2 elfldr not ready,
 3 send/connect failure, 4 pldmgr process exists but HTTP is not ready,
 5 wake-time pldmgr process scan failed, 6 startup duplicate supervisor or
-startup scan failed.
+startup scan failed, 7 pldmgr skip path found a missing service or the
+service scan failed.
 
 ## Test plan (later, on the console — not yet run)
 
@@ -103,11 +115,16 @@ startup scan failed.
    console-loopback elfldr. Do not use a host-to-port-9021 tool for loopback
    elfldr.
 3. **Skip-path test first.** Load the production `rs_wake_supervisor.elf`
-   while pldmgr and elfldr are alive. Check `/data/rs_wake.log` has
-   `target verified` and `ready waiting_for_sigcont`. Enter Rest Mode, wait
-   about 60 s, wake, and fetch the log. Pass: `RESULT PASS action=skip
-   skip=pldmgr_alive pldmgr=0.6.6 elfldr=ready`, no duplicate pldmgr, and
-   elfldr still alive. Stop on failure.
+   while pldmgr, elfldr, kstuff, ShadowMountPlus, and ftpsrv are all alive.
+   Check `/data/rs_wake.log` has `target verified` and
+   `ready waiting_for_sigcont`. Enter Rest Mode, wait about 60 s, wake, and
+   fetch the log. Pass: `RESULT PASS action=skip skip=pldmgr_alive pldmgr=0.6.6
+   elfldr=ready kstuff=present shadowmountplus=present ftpsrv=present
+   exit=0`, no duplicate pldmgr, and elfldr still alive. Stop on failure.
+   If the stock autoload sequence was aborted during its countdown so
+   kstuff/ShadowMountPlus are absent, expect `RESULT FAIL ...
+   error=service_missing ... exit=7`. That is an expected failure for a
+   minimal stack, not a skip PASS; do not treat it as Rest Mode success.
 4. **Send-path marker test.** Load `rs_wake_supervisor_test.elf` (pldmgr may
    be alive because this build bypasses the skip). Enter Rest Mode, wait
    about 60 s, wake, and fetch `/data/rs_wake.log` and
@@ -133,9 +150,11 @@ startup scan failed.
   repair. One-tap entry is still required after every cold boot.
 - It is not a kernel or hypervisor persistence mechanism. It cannot repair a
   crashed kernel, stale kstuff patch, or dead elfldr.
-- If pldmgr is alive, this supervisor skips. It does **not** check or relaunch
-  kstuff, ShadowMountPlus, or ftpsrv. pldmgr's own wake handler resets autoload
-  status and restarts HTTP, but it does not rerun the autoload list.
+- If pldmgr is alive, this supervisor skips the launch after a read-only
+  check that kstuff, ShadowMountPlus, and ftpsrv are present. It does **not**
+  relaunch or repair them; a missing service fails with exit 7. pldmgr's own
+  wake handler resets autoload status and restarts HTTP, but it does not
+  rerun the autoload list.
 - If pldmgr's process exists but HTTP is not ready after 3 s, the supervisor
   exits 4 and does not launch a second pldmgr.
 - It exits after one wake action and is not automatically re-armed.

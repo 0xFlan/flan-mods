@@ -15,8 +15,8 @@ import urllib.parse
 from copy import deepcopy
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
-TOOLS = ROOT / "retail-stack" / "tools"
+ROOT = Path(__file__).resolve().parents[2]
+TOOLS = ROOT / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
@@ -630,6 +630,283 @@ class WakeToolTests(unittest.TestCase):
         self.assertEqual(
             loader.post_calls[-1]["path"], "/loadpayload:local/a%2Bb@c_d-e"
         )
+
+    def make_status_console(self, wake_log: bytes | None) -> FakeConsole:
+        console = FakeConsole()
+        add_console_file(
+            console,
+            wake.TARGET_REMOTE_PATH,
+            self.binaries[wake.TARGET_FILENAME]["data"],
+        )
+        add_console_file(console, wake.AUTOLOAD_PATH, b"x" * 4)
+        console.hash_map[wake.AUTOLOAD_PATH] = (
+            wake.AUTOLOAD_SHA256,
+            wake.AUTOLOAD_SIZE,
+        )
+        if wake_log is not None:
+            console.files[wake.WAKE_LOG_PATH] = wake_log
+        return console
+
+    def test_parse_wake_result_forms(self) -> None:
+        start = (
+            "=== rs_wake_supervisor start pid=2 name=rs_wake_super.elf "
+            "target=/data/rs/payloads/autoload.elf expected_size=2961104 userland_only=1 ===\n"
+            "ready waiting_for_sigcont sleep_ms=100\n"
+            "resume count=1 target=/data/rs/payloads/autoload.elf sha256_prefix=33a76cb08647\n"
+        )
+        pass_line = (
+            "RESULT PASS action=skip skip=pldmgr_alive pldmgr=0.6.6 elfldr=ready "
+            "kstuff=present shadowmountplus=present ftpsrv=present exit=0"
+        )
+        parsed = wake.parse_wake_result(start + pass_line + "\n")
+        self.assertTrue(parsed["ok"])
+        self.assertTrue(parsed["found"])
+        self.assertEqual(parsed["status"], "PASS")
+        self.assertEqual(parsed["action"], "skip")
+        self.assertEqual(parsed["skip"], "pldmgr_alive")
+        self.assertEqual(parsed["exit"], 0)
+        self.assertEqual(parsed["pldmgr"], "0.6.6")
+        self.assertEqual(parsed["elfldr"], "ready")
+        self.assertEqual(parsed["kstuff"], "present")
+        self.assertEqual(parsed["shadowmountplus"], "present")
+        self.assertEqual(parsed["ftpsrv"], "present")
+        self.assertEqual(parsed["fields"]["exit"], "0")
+        self.assertEqual(parsed["error_code"], None)
+
+        fail_line = (
+            "RESULT FAIL action=skip skip=pldmgr_alive pldmgr=0.6.6 elfldr=ready "
+            "error=service_missing kstuff=missing shadowmountplus=present "
+            "ftpsrv=present exit=7"
+        )
+        parsed = wake.parse_wake_result(start + fail_line + "\n")
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertEqual(parsed["error"], "service_missing")
+        self.assertEqual(parsed["exit"], 7)
+        self.assertEqual(parsed["kstuff"], "missing")
+        self.assertEqual(parsed["shadowmountplus"], "present")
+        self.assertEqual(parsed["ftpsrv"], "present")
+
+        scan_line = (
+            "RESULT FAIL action=skip skip=pldmgr_alive error=service_scan_failed "
+            "exit=7"
+        )
+        parsed = wake.parse_wake_result(start + scan_line + "\n")
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["status"], "FAIL")
+        self.assertEqual(parsed["error"], "service_scan_failed")
+        self.assertEqual(parsed["exit"], 7)
+
+        send_line = (
+            "RESULT PASS action=send force=test_target bytes=123 "
+            "target=/data/rs_wake_target.elf exit=0"
+        )
+        parsed = wake.parse_wake_result(start + send_line + "\n")
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["status"], "PASS")
+        self.assertEqual(parsed["action"], "send")
+        self.assertEqual(parsed["fields"]["bytes"], "123")
+        self.assertEqual(parsed["fields"]["target"], "/data/rs_wake_target.elf")
+
+        # A RESULT line without block markers still parses as the latest line.
+        self.assertTrue(wake.parse_wake_result(send_line + "\n")["ok"])
+
+    def test_parse_wake_result_rejects_inconsistent_or_legacy_pass(self) -> None:
+        start = "=== rs_wake_supervisor start x ===\n"
+        full = (
+            "RESULT PASS action=skip skip=pldmgr_alive pldmgr=0.6.6 "
+            "elfldr=ready kstuff=present shadowmountplus=present "
+            "ftpsrv=present exit=0"
+        )
+        self.assertTrue(wake.parse_wake_result(start + full + "\n")["ok"])
+        invalid = (
+            full.replace("kstuff=present", "kstuff=missing"),
+            "RESULT PASS action=skip skip=pldmgr_alive pldmgr=0.6.6 elfldr=ready exit=0",
+            full.replace("shadowmountplus=present ", ""),
+            full.replace("ftpsrv=present ", ""),
+            full.replace("skip=pldmgr_alive", "skip=pldmgr_process_alive"),
+            full.replace("pldmgr=0.6.6", "pldmgr=0.6.5"),
+            full.replace("elfldr=ready", "elfldr=not_ready"),
+            full.replace("exit=0", "error=service_missing exit=0"),
+            "RESULT PASS action=send bytes=missing target=/data/rs_wake_target.elf exit=0",
+        )
+        for line in invalid:
+            parsed = wake.parse_wake_result(start + line + "\n")
+            self.assertFalse(parsed["ok"], line)
+            self.assertTrue(parsed["found"], line)
+            self.assertIsNone(parsed["status"], line)
+            self.assertEqual(parsed["error_code"], "WAKE_RESULT_MALFORMED", line)
+
+        prod_send = (
+            "RESULT PASS action=send bytes=2961104 "
+            "target=/data/rs/payloads/autoload.elf exit=0"
+        )
+        parsed = wake.parse_wake_result(start + prod_send + "\n")
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["status"], "PASS")
+        self.assertEqual(parsed["fields"]["bytes"], "2961104")
+
+    def test_parse_wake_result_stale_and_fail_closed(self) -> None:
+        old_pass = (
+            "=== rs_wake_supervisor start pid=1 name=rs_wake_test.elf target=/x expected_size=1 userland_only=1 ===\n"
+            "ready waiting_for_sigcont sleep_ms=100\n"
+            "resume count=1 target=/x sha256_prefix=abc\n"
+            "RESULT PASS action=skip skip=pldmgr_alive pldmgr=0.6.6 elfldr=ready "
+            "kstuff=present shadowmountplus=present ftpsrv=present exit=0\n"
+        )
+        new_start = (
+            "=== rs_wake_supervisor start pid=2 name=rs_wake_super.elf target=/y expected_size=1 userland_only=1 ===\n"
+            "ready waiting_for_sigcont sleep_ms=100\n"
+            "resume count=1 target=/y sha256_prefix=def\n"
+        )
+
+        # Old PASS must not be returned after a newer truncated resume block.
+        parsed = wake.parse_wake_result(old_pass + new_start)
+        self.assertFalse(parsed["ok"])
+        self.assertFalse(parsed["found"])
+        self.assertIsNone(parsed["status"])
+        self.assertEqual(parsed["error_code"], "WAKE_RESULT_TRUNCATED")
+
+        # A newer start block with no result also hides the old PASS.
+        parsed = wake.parse_wake_result(
+            old_pass
+            + "=== rs_wake_supervisor start pid=3 name=rs_wake_super.elf target=/z expected_size=1 userland_only=1 ===\n"
+            + "ready waiting_for_sigcont sleep_ms=100\n"
+        )
+        self.assertFalse(parsed["ok"])
+        self.assertEqual(parsed["error_code"], "WAKE_RESULT_MISSING")
+
+        # Malformed latest RESULT fails closed even with a stale PASS above.
+        parsed = wake.parse_wake_result(
+            old_pass
+            + "=== rs_wake_supervisor start pid=4 name=rs_wake_super.elf target=/z expected_size=1 userland_only=1 ===\n"
+            + "RESULT PASS action=skip\n"
+        )
+        self.assertFalse(parsed["ok"])
+        self.assertTrue(parsed["found"])
+        self.assertEqual(parsed["error_code"], "WAKE_RESULT_MALFORMED")
+
+        for bad in (
+            "RESULT PASS action=skip exit=1\n",
+            "RESULT FAIL action=skip exit=0\n",
+            "RESULT PASS exit=0\n",
+            "RESULT PASS action=skip exit=0 stray\n",
+            "RESULT PASS action=skip action=send exit=0\n",
+            "RESULT PASS action=skip exit=999\n",
+            "RESULT\n",
+        ):
+            parsed = wake.parse_wake_result("=== rs_wake_supervisor start x ===\n" + bad)
+            self.assertFalse(parsed["ok"], bad)
+            self.assertEqual(parsed["error_code"], "WAKE_RESULT_MALFORMED", bad)
+
+        self.assertEqual(
+            wake.parse_wake_result(None)["error_code"], "WAKE_RESULT_MISSING"
+        )
+        self.assertEqual(
+            wake.parse_wake_result("")["error_code"], "WAKE_RESULT_MISSING"
+        )
+
+    def test_status_wake_result_and_require_pass(self) -> None:
+        pass_log = (
+            b"=== rs_wake_supervisor start pid=2 name=rs_wake_super.elf target=/x expected_size=1 userland_only=1 ===\n"
+            b"ready waiting_for_sigcont sleep_ms=100\n"
+            b"resume count=1 target=/x sha256_prefix=abc\n"
+            b"RESULT PASS action=skip skip=pldmgr_alive pldmgr=0.6.6 elfldr=ready "
+            b"kstuff=present shadowmountplus=present ftpsrv=present exit=0\n"
+        )
+        console = self.make_status_console(pass_log)
+        result = wake.gather_status(console, self.wake_dir, lines=5)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["wake_result"]["ok"])
+        self.assertTrue(result["wake_result_ok"])
+        self.assertEqual(result["wake_result_status"], "PASS")
+        self.assertEqual(result["wake_result"]["action"], "skip")
+        self.assertEqual(result["wake_result"]["kstuff"], "present")
+        self.assertEqual(console.post_calls, [])
+
+        fail_console = self.make_status_console(None)
+        fail_console.files[wake.WAKE_LOG_PATH] = (
+            b"=== rs_wake_supervisor start pid=2 name=rs_wake_super.elf target=/x expected_size=1 userland_only=1 ===\n"
+            b"ready waiting_for_sigcont sleep_ms=100\n"
+            b"resume count=1 target=/x sha256_prefix=abc\n"
+            b"RESULT FAIL action=skip skip=pldmgr_alive pldmgr=0.6.6 elfldr=ready "
+            b"error=service_missing kstuff=missing shadowmountplus=present ftpsrv=present exit=7\n"
+        )
+        bad_pass_console = self.make_status_console(
+            pass_log.replace(b"kstuff=present", b"kstuff=missing")
+        )
+        missing_console = self.make_status_console(None)
+
+        parser = wake.build_parser()
+        self.assertFalse(parser.parse_args(["status"]).require_pass)
+        self.assertTrue(parser.parse_args(["status", "--require-pass"]).require_pass)
+
+        old_console = wake.ea.Console
+        try:
+            wake.ea.Console = lambda host, pldmgr_port, ftp_port, timeout: console
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = wake.main(
+                    ["--wake-dir", str(self.wake_dir), "status", "--json", "--require-pass"]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["wake_result"]["status"], "PASS")
+            self.assertEqual(payload["wake_result"]["exit"], 0)
+
+            wake.ea.Console = lambda host, pldmgr_port, ftp_port, timeout: fail_console
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = wake.main(["--wake-dir", str(self.wake_dir), "status", "--json"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                json.loads(stdout.getvalue())["wake_result_status"], "FAIL"
+            )
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                rc = wake.main(
+                    ["--wake-dir", str(self.wake_dir), "status", "--require-pass"]
+                )
+            self.assertNotEqual(rc, 0)
+            self.assertIn("WAKE_RESULT_NOT_PASS", stderr.getvalue())
+
+            wake.ea.Console = lambda host, pldmgr_port, ftp_port, timeout: missing_console
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = wake.main(["--wake-dir", str(self.wake_dir), "status", "--json"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                json.loads(stdout.getvalue())["wake_result"]["error_code"],
+                "WAKE_RESULT_MISSING",
+            )
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                rc = wake.main(
+                    ["--wake-dir", str(self.wake_dir), "status", "--require-pass"]
+                )
+            self.assertNotEqual(rc, 0)
+            self.assertIn("WAKE_RESULT_NOT_PASS", stderr.getvalue())
+
+            wake.ea.Console = lambda host, pldmgr_port, ftp_port, timeout: bad_pass_console
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = wake.main(["--wake-dir", str(self.wake_dir), "status", "--json"])
+            self.assertEqual(rc, 0)
+            bad_payload = json.loads(stdout.getvalue())
+            self.assertFalse(bad_payload["wake_result"]["ok"])
+            self.assertEqual(
+                bad_payload["wake_result"]["error_code"],
+                "WAKE_RESULT_MALFORMED",
+            )
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                rc = wake.main(
+                    ["--wake-dir", str(self.wake_dir), "status", "--require-pass"]
+                )
+            self.assertNotEqual(rc, 0)
+            self.assertIn("WAKE_RESULT_NOT_PASS", stderr.getvalue())
+        finally:
+            wake.ea.Console = old_console
 
     def test_read_logs_tail_and_limits(self) -> None:
         console = FakeConsole()

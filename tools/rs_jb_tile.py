@@ -51,7 +51,7 @@ TILE_VERSION = "1.0.7-rs1"
 TILE_MARKER_BYTES = b"1.0.7-rs1\n"
 TILE_MARKER_PATH = "/data/rs/payloads/tile-version"
 INSTALLER_SIZE = 2770176
-INSTALLER_SHA256 = "0bc9b0e0f2becb23f0bc9e33fe4999f277cfc9f665ca40f25eec4eb4294a280c"
+INSTALLER_SHA256 = "ae184e9d9928980c1aee5d2256d381ec603e46469609ead5b258cb1c9fbe21c1"
 
 PLDMGR_VERSION = ea.PLDMGR_VERSION
 APP_PARAM_PATH = ea.APP_PARAM_PATH
@@ -244,6 +244,19 @@ def _ftp_delete_optional(console: Any, path: str) -> None:
                     raise ea.ConsoleError("FTP_ERROR", f"DELE {path}: {exc}") from None
         finally:
             console._ftp_close(ftp)
+
+
+def _inspect_tile_poll_state(console: Any) -> dict[str, Any]:
+    """Cheap install poll: process list plus the small 256-byte tile marker."""
+    processes = console.processes()
+    marker_info = _marker_status(console)
+    names = ea.process_names(processes)
+    return {
+        "process_names": sorted(names),
+        "installer_running": INSTALLER_PROCESS in names,
+        "tile_marker": marker_info,
+        "marker_ok": marker_info["matches"],
+    }
 
 
 def inspect_tile_state(console: Any, processes: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
@@ -712,50 +725,81 @@ def install_tile(
     deadline = loaded_at + install_timeout
     startup_grace = min(2.0, install_timeout)
     seen_installer = False
-    last_state: Optional[dict[str, Any]] = None
+    grace_checked = False
+    marker_seen = False
+    marker_match_checked = False
+    state: Optional[dict[str, Any]] = None
     while True:
-        state = inspect_tile_state(console)
-        last_state = state
+        poll = _inspect_tile_poll_state(console)
         now = monotonic_fn()
+        running = poll["installer_running"]
+        marker = poll["tile_marker"]
+        marker_error = marker.get("error")
+        if marker_error:
+            raise ea.ConsoleError(
+                str(marker_error),
+                f"cannot read {TILE_MARKER_PATH} while polling tile install: {marker_error}",
+            )
+        marker_present = bool(marker["present"])
+        marker_matches = bool(marker["matches"])
 
-        if state["installer_running"]:
+        if running:
             seen_installer = True
-        elif not seen_installer and state["tile_marker"]["present"] is False:
-            # A fast load can finish before the first process-list poll. Wait
-            # a short grace before rejecting a pre-existing mismatched file.
-            within_grace = (now - loaded_at) < startup_grace
-            for path, info in state["autoload"].items():
-                if info.get("present") and not info.get("matches") and not within_grace:
+        if not marker_present:
+            marker_seen = False
+            marker_match_checked = False
+
+        need_full = False
+        if marker_present:
+            if not marker_seen:
+                marker_seen = True
+                need_full = True
+            if marker_matches and not marker_match_checked:
+                marker_match_checked = True
+                need_full = True
+        if seen_installer and not running:
+            need_full = True
+        if (
+            not seen_installer
+            and not marker_present
+            and not grace_checked
+            and (now - loaded_at) >= startup_grace
+        ):
+            grace_checked = True
+            need_full = True
+        if now >= deadline:
+            need_full = True
+
+        if need_full:
+            state = inspect_tile_state(console)
+            if state["installer_running"]:
+                seen_installer = True
+            else:
+                for path, info in state["autoload"].items():
+                    if info.get("present") and not info.get("matches"):
+                        raise ea.ConsoleError(
+                            "AUTOLOAD_MISMATCH",
+                            f"{path} has size={info.get('size')} sha256={info.get('sha256')}; "
+                            f"expected {AUTOLOAD_SIZE} / {AUTOLOAD_SHA256}",
+                        )
+                if seen_installer and not state["installed_ok"]:
+                    summary = _timeout_summary(state)
                     raise ea.ConsoleError(
-                        "AUTOLOAD_MISMATCH",
-                        f"{path} has size={info.get('size')} sha256={info.get('sha256')}; "
-                        f"expected {AUTOLOAD_SIZE} / {AUTOLOAD_SHA256}",
+                        "INSTALLER_EXITED",
+                        "installer exited without complete installed state: "
+                        f"{json.dumps(summary, sort_keys=True)}",
                     )
-        elif not state["installer_running"]:
-            for path, info in state["autoload"].items():
-                if info.get("present") and not info.get("matches"):
-                    raise ea.ConsoleError(
-                        "AUTOLOAD_MISMATCH",
-                        f"{path} has size={info.get('size')} sha256={info.get('sha256')}; "
-                        f"expected {AUTOLOAD_SIZE} / {AUTOLOAD_SHA256}",
-                    )
-            if seen_installer and not state["installed_ok"]:
+
+            if state["installed_ok"]:
+                break
+            if now >= deadline:
                 summary = _timeout_summary(state)
                 raise ea.ConsoleError(
-                    "INSTALLER_EXITED",
-                    "installer exited without complete installed state: "
-                    f"{json.dumps(summary, sort_keys=True)}",
+                    "INSTALL_TIMEOUT",
+                    f"tile install did not finish in {install_timeout:g} s; "
+                    f"last state: {json.dumps(summary, sort_keys=True)}",
                 )
 
-        if state["installed_ok"]:
-            break
-        if now >= deadline:
-            summary = _timeout_summary(last_state)
-            raise ea.ConsoleError(
-                "INSTALL_TIMEOUT",
-                f"tile install did not finish in {install_timeout:g} s; "
-                f"last state: {json.dumps(summary, sort_keys=True)}",
-            )
         sleep_for = min(poll_interval, max(0.0, deadline - now))
         if sleep_for > 0:
             sleep_fn(sleep_for)
@@ -883,6 +927,13 @@ def cmd_status(console: Any, args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
         _print_status_text(result)
+    if getattr(args, "require_installed", False):
+        if not (
+            result["installed_ok"]
+            and result["pldmgr_version_ok"]
+            and result["ftp_reachable"]
+        ):
+            return 1
     return 0
 
 
@@ -943,6 +994,11 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("--filename", default=DEFAULT_FILENAME,
                         help=f"pldmgr filename (default {DEFAULT_FILENAME})")
     status.add_argument("--json", action="store_true", help="print JSON instead of text")
+    status.add_argument(
+        "--require-installed",
+        action="store_true",
+        help="exit 1 unless the tile is installed and pldmgr/FTP are healthy",
+    )
     status.set_defaults(func=cmd_status)
 
     upload = sub.add_parser("upload", help="upload and verify the installer in a pldmgr slot")

@@ -694,7 +694,34 @@ describe("static page checks", () => {
     expect(main).not.toContain("window.location.href = dest");
     expect(main).not.toContain("location.reload");
     expect(main).toContain("src/native/boot.fast.js");
-    expect(main).toContain("src/native/boot.original.js");
+    expect(main).not.toContain("src/native/boot.original.js");
+  });
+
+  test("debug/full/slow native paths are rejected before chain load", () => {
+    const helperMatch = main.match(/function rs_debugNativePathRequested\(search\) \{[\s\S]*?\n\}/);
+    expect(helperMatch).not.toBeNull();
+    const debugRequested = new Function(
+      `${helperMatch[0]}\nreturn rs_debugNativePathRequested;`,
+    )();
+    for (const query of [
+      "?full=1",
+      "?debug=1",
+      "?slow=1",
+      "?x=1&full=1",
+      "?debug=1&plddelay=1",
+    ]) {
+      expect(debugRequested(query), query).toBe(true);
+    }
+    expect(debugRequested("")).toBe(false);
+    expect(debugRequested("?pmurl=file%3A%2Fdata%2Frs%2Fpayloads%2Fautoload.elf")).toBe(false);
+    expect(debugRequested("?plddelay=1500")).toBe(false);
+    expect(debugRequested("?full=0")).toBe(false);
+    expect(main).toContain("debug_path_unsupported");
+    const guardPos = main.indexOf("rs_debugNativePathRequested(window.location.search)");
+    const chainPos = main.indexOf("src/firmware/offsets/");
+    expect(guardPos).toBeGreaterThan(-1);
+    expect(chainPos).toBeGreaterThan(guardPos);
+    expect(main).toContain("await load_script('src/native/boot.fast.js');");
   });
 
   test("script URLs stay exact for AppCache; no cache-busting query strings", () => {

@@ -15,12 +15,13 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
-TOOLS = ROOT / "retail-stack" / "tools"
+ROOT = Path(__file__).resolve().parents[2]
+TOOLS = ROOT / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
 import elnino_autostart as ea  # noqa: E402
+import rs_jb_health as health  # noqa: E402
 import rs_jb_stage as rs  # noqa: E402
 
 
@@ -63,7 +64,13 @@ class FakeConsole:
         self._processes = deepcopy(
             processes
             if processes is not None
-            else [{"name": "pldmgr.elf", "pid": 10}, {"name": "elfldr.elf", "pid": 11}]
+            else [
+                {"name": "pldmgr.elf", "pid": 10},
+                {"name": "elfldr.elf", "pid": 11},
+                {"name": "kstuff.elf", "pid": 12},
+                {"name": "shadowmountplus.elf", "pid": 13},
+                {"name": "ftpsrv.elf", "pid": 14},
+            ]
         )
         self.config = deepcopy(
             config
@@ -507,9 +514,14 @@ class StageToolTests(unittest.TestCase):
         add_required_slots(console)
         result = rs.gather_status(console, self.tmpdir / "missing-local.elf")
         self.assertTrue(result["ok"])
+        self.assertTrue(result["healthy"])
+        self.assertEqual(result["blockers"], [])
         self.assertEqual(result["command"], "status")
         self.assertEqual(result["pldmgr_version"], "0.6.6")
-        self.assertEqual(result["process_names"], ["elfldr.elf", "pldmgr.elf"])
+        self.assertEqual(
+            result["process_names"],
+            ["elfldr.elf", "ftpsrv.elf", "kstuff.elf", "pldmgr.elf", "shadowmountplus.elf"],
+        )
         self.assertEqual(result["config"]["AUTOLOAD_ENABLED"], True)
         self.assertEqual(result["config"]["AUTOLOAD_LIST"], ea.AUTOLOAD_CSV)
         self.assertEqual(result["autoload_status"]["state"], "disabled")
@@ -532,7 +544,9 @@ class StageToolTests(unittest.TestCase):
     def test_gather_status_reports_ftp_unavailable(self) -> None:
         console = FakeConsole(ftp_unavailable=True)
         result = rs.gather_status(console, self.tmpdir / "missing-local.elf")
-        self.assertTrue(result["ok"])
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["healthy"])
+        self.assertIn("ftp_unreachable", result["blockers"])
         self.assertFalse(result["ftp_reachable"])
         self.assertEqual(result["ftp_error"], "FTP_UNAVAILABLE")
         self.assertFalse(result["staged"]["present"])
@@ -741,6 +755,7 @@ class StageToolTests(unittest.TestCase):
         self.assertIsNone(ns.backup)
 
         console = FakeConsole(files={ea.PLDMGR_AUTOLOAD_PATH: b""})
+        add_required_slots(console)
         old_console = rs.ea.Console
         rs.ea.Console = lambda host, pldmgr_port, ftp_port, timeout: console
         try:
@@ -749,10 +764,190 @@ class StageToolTests(unittest.TestCase):
                 rc = rs.main(["--host", "192.168.4.103", "json-status"])
             self.assertEqual(rc, 0)
             payload = json.loads(stdout.getvalue())
+            self.assertTrue(payload["ok"])
+            self.assertTrue(payload["healthy"])
+            self.assertEqual(payload["blockers"], [])
             self.assertEqual(payload["command"], "status")
             self.assertEqual(payload["pldmgr_version"], "0.6.6")
         finally:
             rs.ea.Console = old_console
+
+    def test_health_policy_matches_autostart_constants(self) -> None:
+        self.assertEqual(health.PLDMGR_VERSION, ea.PLDMGR_VERSION)
+        self.assertEqual(
+            health.REQUIRED_SLOTS,
+            tuple(slot for slot, *_rest in ea.REQUIRED_SLOTS),
+        )
+        blockers = health.health_blockers(
+            pldmgr_version="0.6.5",
+            processes=[{"name": "pldmgr.elf"}, {"name": "eboot.bin"}],
+            ftp_reachable=False,
+            slots=[],
+            require_slots=True,
+        )
+        self.assertEqual(blockers[0], "pldmgr_version:0.6.5")
+        self.assertIn("missing_service:kstuff.elf", blockers)
+        self.assertIn("unexpected_process:eboot.bin", blockers)
+        self.assertIn("ftp_unreachable", blockers)
+        self.assertIn("missing_slot:local/kstuff", blockers)
+
+    def test_status_reports_unhealthy_services_game_and_slots(self) -> None:
+        console = FakeConsole()
+        add_required_slots(console)
+        console._processes = [
+            p for p in console._processes
+            if p["name"] not in ("kstuff.elf", "shadowmountplus.elf")
+        ]
+        console._processes.append({"name": "eboot.bin", "pid": 99})
+        console.slots_data = [s for s in console.slots_data if s["slot"] != "local/ftpsrv"]
+        args = type("Args", (), {"asset": self.tmpdir / "missing-local.elf"})()
+
+        result = rs.gather_status(console, self.tmpdir / "missing-local.elf")
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["healthy"])
+        self.assertIn("missing_service:kstuff.elf", result["blockers"])
+        self.assertIn("missing_service:shadowmountplus.elf", result["blockers"])
+        self.assertIn("unexpected_process:eboot.bin", result["blockers"])
+        self.assertIn("missing_slot:local/ftpsrv", result["blockers"])
+
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            rc = rs.cmd_status(console, args)
+        self.assertEqual(rc, 1)
+        text = stdout.getvalue()
+        self.assertIn("Healthy: no", text)
+        self.assertIn("Blockers: ", text)
+        self.assertIn("kstuff.elf", text)
+        self.assertIn("eboot.bin", text)
+        self.assertIn("Slots: 2", text)
+
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            rc = rs.cmd_json_status(console, args)
+        self.assertEqual(rc, 1)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["ok"], False)
+        self.assertEqual(payload["healthy"], False)
+        self.assertIn("unexpected_process:eboot.bin", payload["blockers"])
+        self.assertEqual(payload["command"], "status")
+
+    def test_cmd_stage_refuses_missing_services_and_ftp_before_write(self) -> None:
+        path, _data, _digest = self.fixture_asset()
+        args = type(
+            "Args",
+            (),
+            {"asset": path, "dest": rs.DEFAULT_DEST, "reuse_autoloader": False},
+        )()
+        console = FakeConsole()
+        console._processes = [p for p in console._processes if p["name"] != "kstuff.elf"]
+        exc = self.assert_console_error("STACK_UNHEALTHY", rs.cmd_stage, console, args)
+        self.assertIn("missing_service:kstuff.elf", exc.message)
+        self.assertEqual(console.ftp_store_calls, [])
+        self.assertEqual(console.mkd_calls, [])
+        self.assertEqual(console.rename_calls, [])
+        self.assertEqual(console.ftp_delete_calls, [])
+
+        console2 = FakeConsole()
+        console2._processes = [
+            p for p in console2._processes if p["name"] != "shadowmountplus.elf"
+        ]
+        exc = self.assert_console_error("STACK_UNHEALTHY", rs.cmd_stage, console2, args)
+        self.assertIn("missing_service:shadowmountplus.elf", exc.message)
+        self.assertEqual(console2.ftp_store_calls, [])
+
+        console3 = FakeConsole(ftp_unavailable=True)
+        exc = self.assert_console_error("STACK_UNHEALTHY", rs.cmd_stage, console3, args)
+        self.assertIn("ftp_unreachable", exc.message)
+        self.assertEqual(console3.ftp_store_calls, [])
+
+    def test_cmd_configure_refuses_missing_services_before_backup_or_write(self) -> None:
+        console = self.configure_console()
+        console._processes = [
+            p for p in console._processes if p["name"] != "shadowmountplus.elf"
+        ]
+        backup = self.tmpdir / "backup-missing-service.json"
+        exc = self.assert_console_error(
+            "STACK_UNHEALTHY",
+            rs.cmd_configure,
+            console,
+            self.configure_args(backup),
+        )
+        self.assertIn("missing_service:shadowmountplus.elf", exc.message)
+        self.assertEqual(console.config_writes, 0)
+        self.assertEqual(console.set_config_calls, [])
+        self.assertEqual(console.ftp_store_calls, [])
+        self.assertFalse(backup.exists())
+
+    def test_cmd_configure_missing_slot_status_blocker_and_refusal(self) -> None:
+        console = self.configure_console()
+        console.slots_data.pop()
+        result = rs.gather_status(console, self.tmpdir / "missing-local.elf")
+        self.assertFalse(result["healthy"])
+        self.assertIn("missing_slot:local/ftpsrv", result["blockers"])
+        backup = self.tmpdir / "backup-missing-slot.json"
+        self.assert_console_error(
+            "SLOT_MISSING",
+            rs.cmd_configure,
+            console,
+            self.configure_args(backup),
+        )
+        self.assertEqual(console.config_writes, 0)
+        self.assertFalse(backup.exists())
+
+    def test_rollback_refuses_when_game_running_before_write(self) -> None:
+        console = self.configure_console()
+        backup = self.tmpdir / "backup-game.json"
+        backup.write_text(
+            json.dumps(
+                {
+                    "config": {"AUTOLOAD_ENABLED": False, "AUTOLOAD_LIST": "local/old"},
+                    "autoload_txt_b64": base64.b64encode(b"local/old\n").decode("ascii"),
+                }
+            ),
+            encoding="utf-8",
+        )
+        console._processes.append({"name": "eboot.bin", "pid": 99})
+        console.files[ea.PLDMGR_AUTOLOAD_PATH] = b"changed\n"
+        self.assert_console_error(
+            "GAME_RUNNING",
+            rs.cmd_rollback,
+            console,
+            self.configure_args(backup),
+        )
+        self.assertEqual(console.config_writes, 0)
+        self.assertEqual(console.set_config_calls, [])
+        self.assertEqual(console.ftp_store_calls, [])
+        self.assertEqual(console.ftp_delete_calls, [])
+        self.assertEqual(console.files[ea.PLDMGR_AUTOLOAD_PATH], b"changed\n")
+
+    def test_rollback_works_without_services_or_slots(self) -> None:
+        console = FakeConsole(
+            processes=[{"name": "pldmgr.elf", "pid": 10}],
+            config={
+                "AUTOLOAD_ENABLED": True,
+                "AUTO_BROWSER_OPEN": False,
+                "AUTOLOAD_DELAY": 5,
+                "AUTOLOAD_LIST": "local/old",
+            },
+        )
+        console.slots_data = []
+        console.files[ea.PLDMGR_AUTOLOAD_PATH] = b"changed\n"
+        backup = self.tmpdir / "backup-recovery.json"
+        backup.write_text(
+            json.dumps(
+                {
+                    "config": {"AUTOLOAD_ENABLED": False, "AUTOLOAD_LIST": "local/old"},
+                    "autoload_txt_b64": base64.b64encode(b"local/old\n").decode("ascii"),
+                }
+            ),
+            encoding="utf-8",
+        )
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            rc = rs.cmd_rollback(console, self.configure_args(backup))
+        self.assertEqual(rc, 0)
+        self.assertEqual(console.config_writes, 1)
+        self.assertEqual(console.files[ea.PLDMGR_AUTOLOAD_PATH], b"local/old\n")
 
 
 if __name__ == "__main__":

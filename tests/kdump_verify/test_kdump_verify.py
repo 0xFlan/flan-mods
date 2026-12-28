@@ -14,9 +14,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[3]
-TOOL = ROOT / "retail-stack" / "tools" / "kdump_verify.py"
-DUMP42 = ROOT / "retail-stack" / "inputs" / "kstuff-dump" / "kernel_data.bin"
+REPO = Path(__file__).resolve().parents[2]
+ROOT = REPO.parent
+TOOL = REPO / "tools" / "kdump_verify.py"
+DUMP42 = REPO / "inputs" / "kstuff-dump" / "kernel_data.bin"
 DUMP40 = ROOT / "console-data" / "2026-12-25-fwdump" / "extracted" / "kernel_data.bin"
 
 
@@ -49,6 +50,8 @@ def u32(value: int) -> bytes:
 class KdumpVerifyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        if not DUMP42.is_file() or not DUMP40.is_file():
+            raise unittest.SkipTest("local kernel dumps are not present")
         cls.d42 = DUMP42.read_bytes()
         cls.d40 = DUMP40.read_bytes()
 
@@ -70,6 +73,13 @@ class KdumpVerifyTests(unittest.TestCase):
             self.assertEqual(result["fields"]["prison0"]["status"], "exact_address_anchor")
             self.assertFalse(result["checks"]["security"]["used_as_prewrite_gate"])
             self.assertFalse(result["checks"]["security"]["clean_boot_baseline_known"])
+            self.assertTrue(result["checks"]["sysentvec_static"]["shape_only"])
+            self.assertTrue(result["checks"]["paid_fallback"]["record_only"])
+            self.assertTrue(result["checks"]["paid_fallback"]["a0_open"])
+            self.assertFalse(result["checks"]["paid_fallback"]["paid_authorized"])
+            self.assertEqual(result["checks"]["paid_fallback"]["count"], 10)
+            self.assertEqual(result["checks"]["vmid"]["shape"]["q0_pattern"], 16)
+            self.assertEqual(result["checks"]["vmid"]["shape"]["q8_pattern"], 16)
         self.assertEqual(r42["sha256"], kv.SPECS["14.42"]["sha256"])
         self.assertEqual(r40["sha256"], kv.SPECS["14.40"]["sha256"])
         self.assertEqual(r42["checks"]["build"]["string"], "r231233/releases/14.42 Dec 10 2026 11:49:12")
@@ -97,7 +107,7 @@ class KdumpVerifyTests(unittest.TestCase):
 
     def test_missing_dump_is_io_error(self) -> None:
         with self.assertRaises(kv.VerifyError) as cm:
-            kv.load_dump("14.42", ROOT / "retail-stack" / "does-not-exist.bin")
+            kv.load_dump("14.42", REPO / "does-not-exist.bin")
         self.assertEqual(cm.exception.code, "IO_ERROR")
         self.assertEqual(cm.exception.exit_code, kv.EXIT_USAGE)
 
@@ -216,6 +226,233 @@ class KdumpVerifyTests(unittest.TestCase):
                 kv.verify_cross_build(bad42, self.d40, check_hash=False)
             self.assertEqual(cm.exception.code, "CROSS_BUILD_MISMATCH")
 
+    def test_paid_fallback_record_only_and_mutations(self) -> None:
+        for fw, data in (("14.42", self.d42), ("14.40", self.d40)):
+            result = kv.verify_firmware(fw, data)
+            paid = result["checks"]["paid_fallback"]
+            self.assertEqual(paid["offset"], hex(kv.PAID_FALLBACK_OFFSET))
+            self.assertEqual(paid["count"], 10)
+            self.assertEqual(paid["entries"], [hex(v) for v in kv.PAID_EXPECTED_ENTRIES])
+            self.assertTrue(paid["next_slot_zero"])
+            self.assertEqual(paid["zero_tail_slots"], 190)
+            self.assertEqual(paid["bound_end"], hex(kv.PAID_TAIL_END))
+            self.assertTrue(paid["record_only"])
+            self.assertTrue(paid["a0_open"])
+            self.assertFalse(paid["paid_authorized"])
+        self.assertTrue(all(value is False for value in kv.READY_LAYERS.values()))
+
+        cases = [
+            (kv.PAID_FALLBACK_OFFSET, qword(9), "count too small"),
+            (kv.PAID_FALLBACK_OFFSET, qword(11), "count too large"),
+            (kv.PAID_FALLBACK_OFFSET, qword(201), "count above 200 slots"),
+            (kv.PAID_FALLBACK_OFFSET + 8, qword(0x4600001084C21638), "wrong top byte"),
+            (kv.PAID_FALLBACK_OFFSET + 16, qword(0x4500001084C21639), "low 56 bits differ"),
+            (kv.PAID_FALLBACK_OFFSET + 8 + 8 * 10, qword(1), "next slot nonzero"),
+            (kv.PAID_FALLBACK_OFFSET + 8 + 8 * 11, qword(1), "tail slot 11 nonzero"),
+            (kv.PAID_FALLBACK_OFFSET + 8 + 8 * 199, qword(1), "tail slot 199 nonzero"),
+        ]
+        for offset, raw, label in cases:
+            with self.subTest(label=label, offset=hex(offset)):
+                bad = patch_bytes(self.d42, [(offset, raw)])
+                with self.assertRaises(kv.VerifyError) as cm:
+                    kv.verify_firmware("14.42", bad, check_hash=False)
+                self.assertEqual(cm.exception.code, "PAID_MISMATCH")
+
+        swapped = patch_bytes(
+            self.d42,
+            [
+                (kv.PAID_FALLBACK_OFFSET + 8, qword(kv.PAID_EXPECTED_ENTRIES[2])),
+                (kv.PAID_FALLBACK_OFFSET + 24, qword(kv.PAID_EXPECTED_ENTRIES[0])),
+            ],
+        )
+        with self.assertRaises(kv.VerifyError) as cm:
+            kv.verify_firmware("14.42", swapped, check_hash=False)
+        self.assertEqual(cm.exception.code, "PAID_MISMATCH")
+
+    def test_vmid_full_shape_mutations(self) -> None:
+        base = kv.VMID_ARRAY_OFFSET
+        stride = kv.VMID_RECORD_STRIDE
+        r42 = kv.verify_firmware("14.42", self.d42)
+        r40 = kv.verify_firmware("14.40", self.d40)
+        self.assertEqual(r42["checks"]["vmid"]["shape"]["q7_minus_q5"], "0xffffff8034200000")
+        self.assertEqual(r40["checks"]["vmid"]["shape"]["q7_minus_q5"], "0xffffff803f600000")
+        self.assertEqual(r42["checks"]["vmid"]["shape"]["q7_base"], "0xffffff8094eb0000")
+        self.assertEqual(r40["checks"]["vmid"]["shape"]["q7_base"], "0xffffff80a02b0000")
+
+        idx = 1
+        cases = [
+            (
+                [(base + idx * stride + 0x28, qword(0x60CD0000)), (base + idx * stride + 0x30, qword(0x60CD0000))],
+                "q5 stride/base",
+            ),
+            ([(base + 2 * stride + 0x38, qword(0xFFFFFF8094EB4000 + 0x1000))], "q7 stride/base"),
+            ([(base + 3 * stride, qword(0x99))], "q0 pattern"),
+            ([(base + 3 * stride + 0x40, qword(0x99))], "q8 pattern"),
+            ([(base + 4 * stride + 0x28, qword(0x60CD0000))], "q5 != q6"),
+            ([(base + 4 * stride + 0x18, qword(2))], "q3 != 1"),
+            ([(base + 4 * stride + 0x38, qword(0x1234))], "q7 noncanonical"),
+        ]
+        for patches, label in cases:
+            with self.subTest(label=label):
+                bad = patch_bytes(self.d42, patches)
+                with self.assertRaises(kv.VerifyError) as cm:
+                    kv.verify_firmware("14.42", bad, check_hash=False)
+                self.assertEqual(cm.exception.code, "VMID_MISMATCH")
+
+    def test_sysentvec_static_shape_mutations(self) -> None:
+        result = kv.verify_firmware("14.42", self.d42)
+        static = result["checks"]["sysentvec_static"]
+        self.assertTrue(static["passed"])
+        self.assertTrue(static["shape_only"])
+        self.assertEqual(len(static["static_slots"]), len(kv.SYSENTVEC_STATIC_QWORDS))
+        self.assertEqual(len(static["zero_slots"]), len(kv.SYSENTVEC_ZERO_QWORDS))
+
+        for rel, expected in kv.SYSENTVEC_STATIC_QWORDS.items():
+            with self.subTest(slot=hex(rel)):
+                bad = patch_bytes(self.d42, [(kv.SYSENT_VEC_OFF + rel, qword(expected ^ 1))])
+                with self.assertRaises(kv.VerifyError) as cm:
+                    kv.verify_firmware("14.42", bad, check_hash=False)
+                self.assertEqual(cm.exception.code, "SYSENTVEC_MISMATCH")
+        for rel in kv.SYSENTVEC_ZERO_QWORDS:
+            with self.subTest(zero_slot=hex(rel)):
+                bad = patch_bytes(self.d42, [(kv.SYSENT_VEC_OFF + rel, qword(1))])
+                with self.assertRaises(kv.VerifyError) as cm:
+                    kv.verify_firmware("14.42", bad, check_hash=False)
+                self.assertEqual(cm.exception.code, "SYSENTVEC_MISMATCH")
+
+        bad_extra = patch_bytes(
+            self.d42,
+            [(kv.SYSENT_VEC_OFF + 0x28, qword(kv.SPECS["14.42"]["sysentvec_extra"][0x28] ^ 0x10))],
+        )
+        with self.assertRaises(kv.VerifyError) as cm:
+            kv.verify_firmware("14.42", bad_extra, check_hash=False)
+        self.assertEqual(cm.exception.code, "SYSENTVEC_MISMATCH")
+
+    def test_calibration_json_consistency_and_mutations(self) -> None:
+        cal42 = kv.verify_calibration_json("14.42", self.d42)
+        cal40 = kv.verify_calibration_json("14.40", self.d40)
+        self.assertTrue(cal42["passed"])
+        self.assertTrue(cal40["passed"])
+        self.assertEqual(cal42["fields_checked"], 18)
+        self.assertEqual(cal40["fields_checked"], 16)
+        self.assertEqual(cal42["file_sha256"], kv.CALIBRATION_SHA256["14.42"])
+        self.assertEqual(cal40["file_sha256"], kv.CALIBRATION_SHA256["14.40"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "missing-cal.json"
+            with self.assertRaises(kv.VerifyError) as cm:
+                kv.verify_calibration_json("14.42", self.d42, missing)
+            self.assertEqual(cm.exception.code, "CALIBRATION_MISMATCH")
+
+        def run_case(fw: str, data: bytes, mutate=None, raw_text: bytes | None = None,
+                     repin_hash: bool = True) -> str | None:
+            payload = json.loads(kv.CALIBRATION_PATHS[fw].read_text(encoding="utf-8"))
+            if mutate is not None:
+                mutate(payload)
+            raw = raw_text if raw_text is not None else json.dumps(payload).encode("utf-8")
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "kernel-calibration.json"
+                path.write_bytes(raw)
+                saved = kv.CALIBRATION_SHA256[fw]
+                try:
+                    if repin_hash:
+                        kv.CALIBRATION_SHA256[fw] = hashlib.sha256(raw).hexdigest()
+                    try:
+                        kv.verify_calibration_json(fw, data, path)
+                        return None
+                    except kv.VerifyError as exc:
+                        return exc.code
+                finally:
+                    kv.CALIBRATION_SHA256[fw] = saved
+
+        self.assertEqual(
+            run_case("14.42", self.d42, raw_text=b"{", repin_hash=True),
+            "CALIBRATION_MISMATCH",
+        )
+        self.assertEqual(
+            run_case("14.42", self.d42, raw_text=kv.CALIBRATION_PATHS["14.42"].read_bytes() + b"\n", repin_hash=False),
+            "CALIBRATION_MISMATCH",
+        )
+
+        def del_field(p):
+            del p["fields"]["allproc"]
+
+        def bad_offset(p):
+            p["fields"]["allproc"]["offset"] = "0x28d9ea8"
+
+        def bad_u32(p):
+            p["fields"]["allproc"]["u32"] = "0x0"
+
+        def bad_q(p):
+            p["fields"]["allproc"]["q"] = "0x0"
+
+        for mutate in (del_field, bad_offset, bad_u32, bad_q):
+            with self.subTest(mutate=mutate.__name__):
+                self.assertEqual(
+                    run_case("14.42", self.d42, mutate=mutate),
+                    "CALIBRATION_MISMATCH",
+                )
+
+        def bad_fw(p):
+            p["firmware"] = "14.40"
+
+        def bad_base(p):
+            p["runtime"]["kernel_data_base"] = "0xffffffff9e950000"
+
+        def bad_dump_sha(p):
+            p["kernel_data_sha256"] = "0" * 64
+
+        for mutate in (bad_fw, bad_base, bad_dump_sha):
+            with self.subTest(top_mutate=mutate.__name__):
+                self.assertEqual(
+                    run_case("14.42", self.d42, mutate=mutate),
+                    "CALIBRATION_MISMATCH",
+                )
+
+        def bad40_value(p):
+            p["verified_data_fields"]["allproc"]["value_q"] = "0x0"
+
+        def bad40_offset(p):
+            p["verified_data_fields"]["pipe_ops_static_anchor"]["offset"] = "0x188f7d8"
+
+        def bad40_sha(p):
+            p["sha256"] = "0" * 64
+
+        for mutate in (bad40_value, bad40_offset, bad40_sha):
+            with self.subTest(mutate40=mutate.__name__):
+                self.assertEqual(
+                    run_case("14.40", self.d40, mutate=mutate),
+                    "CALIBRATION_MISMATCH",
+                )
+
+    def test_runtime_pointer_shape_checks(self) -> None:
+        # The four runtime_pointer fields must be nonzero, canonical and
+        # 16-byte aligned; page alignment is not required.
+        good_non_page = kv.verify_firmware(
+            "14.42",
+            patch_bytes(self.d42, [(0x28D9EA0, qword(0xFFFFFAFB3B300CE0))]),
+            check_hash=False,
+        )
+        self.assertTrue(good_non_page["all_checks_passed"])
+        self.assertEqual(good_non_page["fields"]["allproc"]["status"], "shape_ok")
+
+        for name, offset in (
+            ("allproc", 0x28D9EA0),
+            ("rootvnode", 0x315B510),
+            ("bus_data_devices", 0x20A8878),
+            ("pidhashtbl", 0x28D9E38),
+        ):
+            for label, value in (
+                ("zero", 0),
+                ("noncanonical", 0x1234),
+                ("8-byte aligned only", 0xFFFFFAF701CE1688),
+            ):
+                with self.subTest(name=name, label=label):
+                    bad = patch_bytes(self.d42, [(offset, qword(value))])
+                    with self.assertRaises(kv.VerifyError) as cm:
+                        kv.verify_firmware("14.42", bad, check_hash=False)
+                    self.assertEqual(cm.exception.code, "FIELD_MISMATCH")
+
     def test_cli_default_json_and_exit_codes(self) -> None:
         proc = subprocess.run(
             [sys.executable, str(TOOL), "--json"],
@@ -234,6 +471,10 @@ class KdumpVerifyTests(unittest.TestCase):
         self.assertTrue(all(value is False for value in payload["computed"]["ready_layers"].values()))
         self.assertEqual(payload["dumps"]["14.42"]["sha256"], kv.SPECS["14.42"]["sha256"])
         self.assertEqual(payload["dumps"]["14.40"]["sha256"], kv.SPECS["14.40"]["sha256"])
+        self.assertTrue(payload["dumps"]["14.42"]["calibration"]["passed"])
+        self.assertTrue(payload["dumps"]["14.40"]["calibration"]["passed"])
+        self.assertTrue(payload["dumps"]["14.42"]["checks"]["paid_fallback"]["record_only"])
+        self.assertFalse(payload["dumps"]["14.42"]["checks"]["paid_fallback"]["paid_authorized"])
 
         with tempfile.TemporaryDirectory() as tmp:
             tmpdir = Path(tmp)

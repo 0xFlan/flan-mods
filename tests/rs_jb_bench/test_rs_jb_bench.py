@@ -139,6 +139,7 @@ class RsJbBenchTests(unittest.TestCase):
         self.assertEqual(result["pldmgr"], {"version": "0.6.6", "version_ok": True})
         self.assertTrue(result["processes"]["ok"])
         self.assertEqual(result["processes"]["missing"], [])
+        self.assertEqual(result["processes"]["unexpected"], [])
         self.assertEqual(set(result["processes"]["present"]), set(rs.REQUIRED_PROCESSES))
         self.assertTrue(result["autoload"]["ok"])
         self.assertEqual(result["autoload"]["state"], "done")
@@ -226,6 +227,16 @@ class RsJbBenchTests(unittest.TestCase):
         result = probe_for(responses)
         self.assertFalse(result["ready"])
         self.assertEqual(result["slots"]["missing"], ["repo/shadowmountplus@e8cce5d1"])
+
+        responses = ready_responses()
+        responses["/processes_list"]["processes"].append({"name": "eboot.bin", "pid": 99})
+        result = probe_for(responses)
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["ready"])
+        self.assertFalse(result["processes"]["ok"])
+        self.assertEqual(result["processes"]["missing"], [])
+        self.assertEqual(result["processes"]["unexpected"], ["eboot.bin"])
+        self.assertIn("eboot.bin", result["processes"]["present"])
 
     def test_loader_probe_is_optional_and_not_a_failure(self):
         result = rs.fetch_probe(
@@ -429,6 +440,7 @@ class RsJbBenchTests(unittest.TestCase):
         self.assertEqual(result["stack_ready_ms"], 1000.0)
         self.assertEqual(result["elapsed_ms"], 1000.0)
         self.assertEqual(result["missing"], [])
+        self.assertEqual(result["unexpected"], [])
         self.assertEqual(clock["t"], 1001.0)
         # Ensure the partial probe fixture was actually partial.
         self.assertFalse(probe_for(partial)["ready"])
@@ -469,7 +481,88 @@ class RsJbBenchTests(unittest.TestCase):
         self.assertIn("config", result["missing"])
         self.assertIn("slots", result["missing"])
         self.assertIn("ftpsrv.elf", result["missing"])
+        self.assertEqual(result["unexpected"], [])
         self.assertEqual(result["errors"], ["UNREACHABLE"])
+
+    def test_wait_ready_reports_unexpected_process_separately(self):
+        probe = {
+            "pldmgr": {"version": "0.6.6", "version_ok": True},
+            "processes": {
+                "ok": False,
+                "missing": [],
+                "unexpected": ["eboot.bin"],
+            },
+            "autoload": {"ok": True, "state": "done", "outcomes": "sss"},
+            "config_ok": True,
+            "slots": {"ok": True, "missing": []},
+            "ready": False,
+            "errors": [],
+        }
+        result = rs.wait_ready(
+            None,
+            start_ms=0.0,
+            timeout_s=0.0,
+            interval_s=0.25,
+            now_fn=lambda: 0.0,
+            sleep_fn=lambda _seconds: None,
+            probe_fn=lambda _client: probe,
+        )
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["state"], "timeout")
+        self.assertEqual(result["missing"], [])
+        self.assertEqual(result["unexpected"], ["eboot.bin"])
+        self.assertIn("unexpected=eboot.bin", rs._human_wait(result))
+
+    def test_default_wait_timeout_covers_configured_sequence(self):
+        self.assertEqual(rs.MIN_AUTOLOAD_SEQUENCE_S, 130.0)
+        self.assertGreaterEqual(rs.DEFAULT_WAIT_TIMEOUT_S, rs.MIN_AUTOLOAD_SEQUENCE_S)
+        self.assertEqual(rs.DEFAULT_WAIT_TIMEOUT_S, 180.0)
+        args = rs.build_parser().parse_args(["wait-ready"])
+        self.assertEqual(args.timeout, rs.DEFAULT_WAIT_TIMEOUT_S)
+
+    def test_cmd_probe_whole_run_deadline_bounds_requests(self):
+        clock = {"t": 0.0}
+
+        class AdvancingClient(FakeClient):
+            def _get(self, path, timeout=None):
+                self.calls.append(path)
+                self.timeouts.append((path, timeout))
+                clock["t"] += 0.75
+                return deepcopy(self.responses[path])
+
+        client = AdvancingClient(ready_responses())
+        with mock.patch.object(rs.time, "monotonic", side_effect=lambda: clock["t"]), \
+                mock.patch.object(rs, "PldmgrClient", return_value=client):
+            code, out, err = run_cli(["probe", "--json", "--io-timeout", "2"])
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertFalse(payload["ready"])
+        self.assertEqual(
+            client.calls,
+            ["/version", "/processes_list", "/autoload_status"],
+        )
+        got_timeouts = [timeout for _path, timeout in client.timeouts]
+        for got, expected in zip(got_timeouts, (2.0, 1.25, 0.5)):
+            self.assertAlmostEqual(got, expected, places=3)
+        self.assertTrue(any("/get_config: TIMEOUT" in item for item in payload["errors"]))
+        self.assertTrue(any("/list_payloads: TIMEOUT" in item for item in payload["errors"]))
+
+    def test_cli_probe_eboot_requires_ready_gate(self):
+        responses = ready_responses()
+        responses["/processes_list"]["processes"].append({"name": "eboot.bin", "pid": 99})
+        client = FakeClient(responses)
+        with mock.patch.object(rs, "PldmgrClient", return_value=client):
+            code, out, err = run_cli(["probe", "--json"])
+            self.assertEqual(code, 0, err)
+            payload = json.loads(out)
+            self.assertFalse(payload["ready"])
+            self.assertEqual(payload["processes"]["unexpected"], ["eboot.bin"])
+
+            code, out, err = run_cli(["probe", "--json", "--require-ready"])
+            self.assertEqual(code, 1, err)
+            payload = json.loads(out)
+            self.assertFalse(payload["ready"])
+            self.assertEqual(payload["processes"]["unexpected"], ["eboot.bin"])
 
     def test_probe_deadline_budget_caps_requests_and_skips_after_deadline(self):
         clock = {"t": 0.0}

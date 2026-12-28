@@ -15,9 +15,11 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
-TOOL = ROOT / "retail-stack" / "tools" / "c0_bundle_check.py"
+REPO = Path(__file__).resolve().parents[2]
+ROOT = REPO.parent
+TOOL = REPO / "tools" / "c0_bundle_check.py"
 BUNDLE = ROOT / "chains" / "fontranges-1442" / "c0"
+LOCAL_BUNDLE = (BUNDLE / "bundle-manifest.json").is_file()
 
 
 def load_checker():
@@ -42,6 +44,7 @@ def find_bun() -> str | None:
     return None
 
 
+@unittest.skipUnless(LOCAL_BUNDLE, f"local-only C0 bundle not present: {BUNDLE}")
 class C0BundleTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -281,6 +284,20 @@ class C0BundleTests(unittest.TestCase):
         bad_ua["approval"]["console_state"]["ua_observed"] = "Mozilla/5.0 (PlayStation 5/14.40)"
         (bundle_dir / "C0-APPROVAL.json").write_text(json.dumps(bad_ua), encoding="utf-8")
         self.assert_reject(bundle_dir, "APPROVAL_PIN_MISMATCH")
+        for lookalike in (
+            "PlayStation 5/14.420",
+            "PlayStation 5/14.42.1",
+            "PlayStation 5/14.42beta",
+            "XPlayStation 5/14.42",
+            "_PlayStation 5/14.42",
+        ):
+            with self.subTest(lookalike=lookalike):
+                bad_ua = self.make_approval(bsha, man, complete=True)
+                bad_ua["approval"]["console_state"]["ua_observed"] = lookalike
+                (bundle_dir / "C0-APPROVAL.json").write_text(
+                    json.dumps(bad_ua), encoding="utf-8"
+                )
+                self.assert_reject(bundle_dir, "APPROVAL_PIN_MISMATCH")
 
     def test_manifest_binds_changed_bundle_and_approval(self) -> None:
         bundle_dir = self.copy_bundle()
@@ -350,6 +367,34 @@ class C0BundleTests(unittest.TestCase):
                 "(?![0-9A-Za-z_]|\\.\\d)/;",
                 "(?![0-9A-Za-z_])/;",
                 {"UA_GATE"},
+            ),
+            (
+                "entry.js",
+                "  const C0_UA_EXACT = 'PlayStation 5/14.42';",
+                "  const C0_UA_EXACT = 'PlayStation 5/14.42';\n"
+                "  const hiddenUrl = 'https://example.invalid/x'; eval('bad');",
+                {"BANNED_TOKEN"},
+            ),
+            (
+                "entry.js",
+                "  const C0_UA_EXACT = 'PlayStation 5/14.42';",
+                "  const C0_UA_EXACT = 'PlayStation 5/14.42';\n"
+                "  const hiddenTpl = `https://example.invalid/${1}`; eval('bad');",
+                {"BANNED_TOKEN"},
+            ),
+            (
+                "entry.js",
+                "  const C0_UA_EXACT = 'PlayStation 5/14.42';",
+                "  const C0_UA_EXACT = 'PlayStation 5/14.42';\n"
+                "  const hiddenRe = /https?:\\/\\/[^/]+/; eval('bad');",
+                {"BANNED_TOKEN"},
+            ),
+            (
+                "entry.js",
+                "  const C0_UA_EXACT = 'PlayStation 5/14.42';",
+                "  const C0_UA_EXACT = 'PlayStation 5/14.42';\n"
+                "  if (true) /a\\//.test(x); eval('bad');",
+                {"BANNED_TOKEN"},
             ),
             (
                 "index.html",
@@ -458,6 +503,21 @@ class C0BundleTests(unittest.TestCase):
             with self.subTest(index=index, rel=rel, expected=expected):
                 self.audit_mutation(rel, old, new, expected)
 
+    def test_trailing_dot_ua_matches_shared_token_boundary(self) -> None:
+        # entry.js and its Bun gate test explicitly treat a trailing period as
+        # punctuation after the exact token.  Keep the offline checker in
+        # parity instead of rejecting a UA that the runtime accepts.
+        self.assertIsNotNone(c0.UA_TOKEN_RE.search("PlayStation 5/14.42."))
+        self.assertIsNotNone(c0.UA_TOKEN_RE.search("(PlayStation 5/14.42)"))
+        for lookalike in (
+            "PlayStation 5/14.420",
+            "PlayStation 5/14.42.1",
+            "PlayStation 5/14.42beta",
+            "XPlayStation 5/14.42",
+        ):
+            with self.subTest(lookalike=lookalike):
+                self.assertIsNone(c0.UA_TOKEN_RE.search(lookalike))
+
     def run_gate_with_bun(self, uas: list[str]) -> list[dict]:
         bun = find_bun()
         if not bun:
@@ -533,15 +593,74 @@ class C0BundleTests(unittest.TestCase):
                 self.assertEqual(row["fail_reason"], "gate", row)
                 self.assertEqual(row["leak_ok"], 0, row)
 
+    def test_js_comment_stripper_literals_and_fail_closed(self) -> None:
+        source = (
+            "var url='https://x'; eval('bad'); // tail1\n"
+            "var quote=\"a /* not comment */ // still string\"; // tail2\n"
+            "const tpl = `http://example/${1 + 2}`; // tail3\n"
+            "const re = /https?:\\/\\/[^/]+/gi; // tail4\n"
+            "const div = a / b; // tail5\n"
+        )
+        out = c0.strip_js_comments(source)
+        self.assertIn("https://x", out)
+        self.assertIn("eval('bad')", out)
+        self.assertIn('"a /* not comment */ // still string"', out)
+        self.assertIn("`http://example/${1 + 2}`", out)
+        self.assertIn(r"/https?:\/\/[^/]+/gi", out)
+        self.assertIn("a / b", out)
+        for marker in ("tail1", "tail2", "tail3", "tail4", "tail5"):
+            self.assertNotIn(marker, out)
+
+        expr = c0.strip_js_comments("const t = `x${ /* hidden */ eval('bad') }`;")
+        self.assertNotIn("hidden", expr)
+        self.assertIn("eval('bad')", expr)
+
+        after_control = c0.strip_js_comments(
+            "if (true) /a\\//.test(x); // tail1\n"
+            "while (arr[0]) /b\\//.test(x); // tail2\n"
+            "if ((ok)) /c\\//.test(x); eval('bad'); // tail3\n"
+        )
+        self.assertIn(r"/a\//.test(x)", after_control)
+        self.assertIn(r"/b\//.test(x)", after_control)
+        self.assertIn(r"/c\//.test(x)", after_control)
+        self.assertIn("eval('bad')", after_control)
+        for marker in ("tail1", "tail2", "tail3"):
+            self.assertNotIn(marker, after_control)
+
+        ordinary_division = c0.strip_js_comments(
+            "(a) / b; arr[0] / c; foo() / d; // tail4"
+        )
+        self.assertIn("(a) / b", ordinary_division)
+        self.assertIn("arr[0] / c", ordinary_division)
+        self.assertIn("foo() / d", ordinary_division)
+        self.assertNotIn("tail4", ordinary_division)
+
+        for bad in (
+            "const s = 'unterminated",
+            'const s = "unterminated',
+            "const t = `unterminated",
+            "const t = `x${1",
+            "const r = /unterminated",
+            "const x = 1; /* unterminated comment",
+        ):
+            with self.subTest(source=bad):
+                with self.assertRaises(c0.C0CheckError) as cm:
+                    c0.strip_js_comments(bad)
+                self.assertEqual(cm.exception.code, "JS_LEX_ERROR")
+
+        errors = c0.static_audit_entry("const s = 'unterminated;", "")
+        self.assertIn("JS_LEX_ERROR", {code for code, _ in errors})
+
     def test_no_placeholder_or_banned_words_in_real_bundle_code(self) -> None:
         entry = (BUNDLE / "entry.js").read_text(encoding="utf-8")
         index = (BUNDLE / "index.html").read_text(encoding="utf-8")
         self.assertEqual(c0.static_audit_entry(entry, index), [])
-        # Comments and HTML prose are not executable code and may explain scope.
+        # Comments are not executable code and may explain scope.  Strip only
+        # the inline JS, not the surrounding HTML markup.
         self.assertNotRegex(c0.strip_js_comments(entry), r"\b(console|fetch|mprotect|mmap|nptxo)\b")
-        html_text_only = c0.strip_js_comments(index)
-        self.assertNotIn("XMLHttpRequest", html_text_only)
-        self.assertNotIn("sendBeacon", html_text_only)
+        html_code_only = c0.strip_js_comments("\n".join(c0.inline_scripts(index)))
+        self.assertNotIn("XMLHttpRequest", html_code_only)
+        self.assertNotIn("sendBeacon", html_code_only)
 
     def test_js_syntax_with_bun_if_available(self) -> None:
         bun = find_bun()

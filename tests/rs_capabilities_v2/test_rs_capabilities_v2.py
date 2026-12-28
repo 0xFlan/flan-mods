@@ -13,14 +13,18 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
-TOOL = ROOT / "retail-stack" / "tools" / "rs_capabilities_v2.py"
-SCHEMA_PATH = ROOT / "retail-stack" / "schemas" / "rs-capabilities-v2.schema.json"
-DUMP42 = ROOT / "retail-stack" / "inputs" / "kstuff-dump" / "kernel_data.bin"
+REPO = Path(__file__).resolve().parents[2]
+ROOT = REPO.parent
+TOOL = REPO / "tools" / "rs_capabilities_v2.py"
+SCHEMA_PATH = REPO / "schemas" / "rs-capabilities-v2.schema.json"
+DUMP42 = REPO / "inputs" / "kstuff-dump" / "kernel_data.bin"
 DUMP40 = ROOT / "console-data" / "2026-12-25-fwdump" / "extracted" / "kernel_data.bin"
 LICENSE_FILE = ROOT / "chains" / "fontranges-1442" / "LICENSE"
 NOTICE_FILE = ROOT / "chains" / "fontranges-1442" / "NOTICE.md"
 ENTRY_FILE = ROOT / "chains" / "fontranges-1442" / "entry-profile.js"
+LOCAL_DATA = all(
+    path.is_file() for path in (DUMP42, DUMP40, LICENSE_FILE, NOTICE_FILE, ENTRY_FILE)
+)
 
 DUMP42_SHA = "46e735c5d3deb6a9693f451f8d2c549f1dd661aa4eb52683b93d17e6d1077c51"
 DUMP40_SHA = "18d1d823863b66d86ed6303cf5b2785cdce1cafc75ca4dd13db20ab1515cd83a"
@@ -128,6 +132,7 @@ def canonical(obj) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
+@unittest.skipUnless(LOCAL_DATA, "local kernel dumps and chains files are not present")
 class RsCapabilitiesTests(unittest.TestCase):
     def setUp(self) -> None:
         self.base = make_manifest()
@@ -421,8 +426,41 @@ class RsCapabilitiesTests(unittest.TestCase):
             }
             return m
 
-        self.assert_reject(with_own_page_proof("t2_all_six"), "T2_NOT_ALL_SIX")
+        # T2 all-six is reference-only and can never satisfy own_page, even when
+        # the T2 reference itself is GO with all six stages.
+        t2_go = deepcopy(self.base)
+        t2_go["t2_reference"]["gate"] = "GO"
+        t2_go["t2_reference"]["passed"] = list(rs.T2_STAGES)
+        t2_go["t2_reference"]["unrun"] = []
+        out = rs.validate_manifest(t2_go, project_root=ROOT)
+        self.assertTrue(all(value is False for value in out["computed"]["ready_layers"].values()))
+        self.assertIn("missing:kernel_r5.own_page.proof", out["computed"]["blocked_by"]["kernel_r5.own_page"])
+
+        self.assert_reject(with_own_page_proof("t2_all_six"), "T2_NOT_OWN_PAGE_PROOF")
+        t2_go_with_proof = with_own_page_proof("t2_all_six")
+        t2_go_with_proof["t2_reference"].update(
+            {"gate": "GO", "passed": list(rs.T2_STAGES), "unrun": []}
+        )
+        self.assert_reject(t2_go_with_proof, "T2_NOT_OWN_PAGE_PROOF")
+
+        # Defense in depth: even if readiness is computed directly with a
+        # t2_all_six proof field, own_page must stay false.
+        t2_all_six_field = {
+            "kind": "own_page_proof",
+            "value": "t2_all_six",
+            "level": "L3",
+            "required_by": ["kernel_r5.own_page"],
+            "provenance": "own_console_log",
+        }
+        ready, blocked = rs.compute_readiness(
+            {"kernel_r5.own_page.proof": t2_all_six_field},
+            {"gate": "GO", "passed": list(rs.T2_STAGES)},
+        )
+        self.assertFalse(ready["kernel_r5.own_page"])
+        self.assertIn("t2_reference_only_not_own_page_proof", blocked["kernel_r5.own_page"])
+
         out = rs.validate_manifest(with_own_page_proof("own_flow_16k"), project_root=ROOT)
+        self.assertEqual(out["fields"]["kernel_r5.own_page.proof"]["value"], "own_flow_16k")
         self.assertFalse(out["computed"]["ready_layers"]["kernel_r5.own_page"])
         self.assertIn("dependency_not_ready:kernel_r4.k1b", out["computed"]["blocked_by"]["kernel_r5.own_page"])
 
@@ -608,7 +646,7 @@ class RsCapabilitiesTests(unittest.TestCase):
 
             # Produce a real Step 1 JSON and merge it through the CLI.
             verify_proc = subprocess.run(
-                [sys.executable, str(ROOT / "retail-stack" / "tools" / "kdump_verify.py"), "--json"],
+                [sys.executable, str(REPO / "tools" / "kdump_verify.py"), "--json"],
                 capture_output=True,
                 text=True,
                 timeout=120,

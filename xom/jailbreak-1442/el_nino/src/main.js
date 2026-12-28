@@ -63,6 +63,10 @@ const CHAIN_BASE = (function () {
   return m ? m[1] : '';
 })();
 
+function rs_debugNativePathRequested(search) {
+  return /(?:\?|&)(?:full|debug|slow)=1(?:&|$)/.test(String(search || ''));
+}
+
 function load_script(src) {
   if (CHAIN_BASE && src.indexOf('://') === -1) {
     src = CHAIN_BASE + src;
@@ -164,6 +168,26 @@ async function main() {
     return;
   }
 
+  // Reject debug/full native paths before chain work. The 14.42 offset table
+  // still has placeholder gadgets, and the original boot path is not
+  // calibrated for 14.42.
+  if (rs_debugNativePathRequested(window.location.search)) {
+    const error = 'debug_path_unsupported';
+    logger.info('Debug/full native paths are disabled on 14.42.');
+    set_status('Unsupported debug path');
+    RSHandoff.renderResult({
+      stage: 'gate',
+      ok: false,
+      entry_ms: Math.max(0, Math.round(RSHandoff.now() - RS_START_MS)),
+      handoff_ms: 0,
+      uri: null,
+      probe_attempts: 0,
+      probe_ok: null,
+      error,
+    });
+    return;
+  }
+
   RS_STAGE = 'chain';
 
   await load_script(`src/firmware/offsets/${FW_VERSION}.js`);
@@ -182,10 +206,7 @@ async function main() {
   }
   await load_script('src/firmware/impl.js');
   await load_script('src/webkit/arw.js');
-  const bootScript = /(?:\?|&)(?:full|debug|slow)=1\b/.test(window.location.search)
-    ? 'src/native/boot.original.js'
-    : 'src/native/boot.fast.js';
-  await load_script(bootScript);
+  await load_script('src/native/boot.fast.js');
   await load_script('src/native/rop.js');
   await load_script('src/native/call.js');
   await load_script('src/native/arena.js');

@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import struct
 import sys
 from pathlib import Path
@@ -36,6 +37,97 @@ SYSENT_TABLE_OFF = 0x1BAA30
 SYSENT_ENTRY_SIZE = 0x30
 SYSENT_COUNT = 735
 NPTXO_NEVER_CALL = "nptxo is out of scope for this verifier and is never called"
+
+SYSENTVEC_STATIC_QWORDS = {
+    0x60: 0x0000400000000800,
+    0x70: 0x0000800000000000,
+    0x78: 3,
+    0xA0: 0x10209,
+    0xC0: 0x4000,
+    0xC8: 0x4000,
+    0xD0: 0x4000,
+    0xE0: 0x0000000800000000,
+    0xE8: 0x4000,
+    0xF0: 1,
+}
+SYSENTVEC_ZERO_QWORDS = (0x10, 0x18, 0x20, 0x50, 0x58, 0x68, 0x90, 0x98, 0xF8)
+
+VMID_ARRAY_OFFSET = 0x2EFA570
+VMID_RECORD_STRIDE = 0x100
+VMID_RECORD_COUNT = 16
+VMID_Q0_PATTERN = (
+    0,
+    0x20,
+    2,
+    3,
+    4,
+    5,
+    0x20,
+    0x20,
+    0x20,
+    0x20,
+    0x20,
+    0x20,
+    0x20,
+    0x20,
+    0x20,
+    0x20,
+)
+VMID_Q8_PATTERN = (
+    0,
+    0,
+    0x33,
+    0x38,
+    0x39,
+    0x3C,
+    0x50,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+)
+VMID_SHAPE = {
+    "14.42": {
+        "q5_base": 0x60CB0000,
+        "q7_base": 0xFFFFFF8094EB0000,
+        "q7_minus_q5": 0xFFFFFF8034200000,
+    },
+    "14.40": {
+        "q5_base": 0x60CB0000,
+        "q7_base": 0xFFFFFF80A02B0000,
+        "q7_minus_q5": 0xFFFFFF803F600000,
+    },
+}
+
+PAID_FALLBACK_OFFSET = 0x20A4690
+PAID_MAX_SLOTS = 200
+PAID_EXPECTED_ENTRIES = (
+    0x4400001084C21638,
+    0x4500001084C21638,
+    0x4400001084C20E26,
+    0x4500001084C20E26,
+    0x4400000E8626B09F,
+    0x4500000E8626B09F,
+    0x4400001084D81DC9,
+    0x4500001084D81DC9,
+    0x4400001084D85A49,
+    0x4500001084D85A49,
+)
+PAID_TAIL_END = PAID_FALLBACK_OFFSET + 8 + PAID_MAX_SLOTS * 8
+
+CALIBRATION_PATHS = {
+    "14.42": PROJECT_ROOT / "console-data" / "2026-12-25-fwdump-1442" / "kernel-calibration-14.42.json",
+    "14.40": PROJECT_ROOT / "console-data" / "2026-12-25-fwdump" / "kernel-calibration-14.40.json",
+}
+CALIBRATION_SHA256 = {
+    "14.42": "426528ffa8155ba92f55727b51cf28ddb50268997386c291a39ebcf97da6fc83",
+    "14.40": "6f9f6ce08702b1c018e701d543cce5cb231e47ff603840ae97f043ff9fe50b5b",
+}
 
 # The 18 calibration fields are recorded with their dump-fixed values.  Runtime
 # pointer and record-only fields are still checked for shape / recorded only.
@@ -387,6 +479,34 @@ def verify_sysentvec_extra(fw: str, data: bytes) -> dict[str, Any]:
     return {"passed": True, "pointers": observed, "note": "per-build values; not a uniform delta"}
 
 
+def verify_sysentvec_static(fw: str, data: bytes) -> dict[str, Any]:
+    """Check dump-shape static scalar/zero slots of sysentvec (not a KASLR anchor)."""
+    if fw not in SPECS:  # pragma: no cover - guard against a bad caller
+        raise VerifyError("USAGE", f"unknown firmware {fw!r}", EXIT_USAGE)
+    spec = SPECS[fw]
+    observed: dict[str, str] = {}
+    for rel, expected in SYSENTVEC_STATIC_QWORDS.items():
+        value = read_u64(data, SYSENT_VEC_OFF + rel, f"sysentvec+0x{rel:x}")
+        _check(
+            value == expected,
+            "SYSENTVEC_MISMATCH",
+            f"sysentvec+0x{rel:x} {value:#x} != {expected:#x}",
+        )
+        observed[f"+0x{rel:x}"] = hex(value)
+    zero_slots: list[str] = []
+    for rel in SYSENTVEC_ZERO_QWORDS:
+        value = read_u64(data, SYSENT_VEC_OFF + rel, f"sysentvec+0x{rel:x}")
+        _check(value == 0, "SYSENTVEC_MISMATCH", f"sysentvec+0x{rel:x} {value:#x} != 0")
+        zero_slots.append(f"+0x{rel:x}")
+    return {
+        "passed": True,
+        "shape_only": True,
+        "static_slots": observed,
+        "zero_slots": zero_slots,
+        "note": "golden-dump shape checks only; not a KASLR anchor or pre-write gate",
+    }
+
+
 def verify_ops(fw: str, data: bytes) -> dict[str, Any]:
     spec = SPECS[fw]
     out: dict[str, Any] = {}
@@ -453,10 +573,14 @@ def verify_pmap_dmap(fw: str, data: bytes) -> dict[str, Any]:
 
 def verify_vmid(fw: str, data: bytes) -> dict[str, Any]:
     spec = SPECS[fw]
-    base = 0x2EFA570
-    stride = 0x100
-    count = 16
+    base = VMID_ARRAY_OFFSET
+    stride = VMID_RECORD_STRIDE
+    count = VMID_RECORD_COUNT
     records: list[dict[str, str]] = []
+    q0_values: list[int] = []
+    q5_values: list[int] = []
+    q7_values: list[int] = []
+    q8_values: list[int] = []
     for index in range(count):
         off = base + index * stride
         q0 = read_u64(data, off, f"vmid[{index}].q0")
@@ -469,6 +593,10 @@ def verify_vmid(fw: str, data: bytes) -> dict[str, Any]:
         _check(q5 != 0 and q6 != 0 and q5 == q6, "VMID_MISMATCH", f"vmid[{index}] q5/q6 invalid")
         _check(_is_page_aligned(q5), "VMID_MISMATCH", f"vmid[{index}] q5 {q5:#x} not page aligned")
         _check(is_kernel_pointer(q7), "VMID_MISMATCH", f"vmid[{index}] q7 {q7:#x} not canonical")
+        q0_values.append(q0)
+        q5_values.append(q5)
+        q7_values.append(q7)
+        q8_values.append(q8)
         records.append(
             {
                 "index": str(index),
@@ -480,6 +608,37 @@ def verify_vmid(fw: str, data: bytes) -> dict[str, Any]:
                 "q8": hex(q8),
             }
         )
+
+    shape = VMID_SHAPE[fw]
+    _check(
+        tuple(q0_values) == VMID_Q0_PATTERN,
+        "VMID_MISMATCH",
+        f"vmid q0 pattern mismatch: {[hex(v) for v in q0_values]}",
+    )
+    _check(
+        tuple(q8_values) == VMID_Q8_PATTERN,
+        "VMID_MISMATCH",
+        f"vmid q8 pattern mismatch: {[hex(v) for v in q8_values]}",
+    )
+    for index in range(count):
+        expected_q5 = shape["q5_base"] + index * 0x4000
+        expected_q7 = shape["q7_base"] + index * 0x4000
+        _check(
+            q5_values[index] == expected_q5,
+            "VMID_MISMATCH",
+            f"vmid[{index}].q5 {q5_values[index]:#x} != {expected_q5:#x}",
+        )
+        _check(
+            q7_values[index] == expected_q7,
+            "VMID_MISMATCH",
+            f"vmid[{index}].q7 {q7_values[index]:#x} != {expected_q7:#x}",
+        )
+        _check(
+            (q7_values[index] - q5_values[index]) & 0xFFFFFFFFFFFFFFFF == shape["q7_minus_q5"],
+            "VMID_MISMATCH",
+            f"vmid[{index}] q7-q5 mismatch",
+        )
+
     off6 = base + 6 * stride
     expected = spec["vmid6"]
     observed6 = {
@@ -502,8 +661,69 @@ def verify_vmid(fw: str, data: bytes) -> dict[str, Any]:
         "stride": hex(stride),
         "record_count": count,
         "records": records,
+        "shape": {
+            "q0_pattern": len(VMID_Q0_PATTERN),
+            "q8_pattern": len(VMID_Q8_PATTERN),
+            "q5_base": hex(shape["q5_base"]),
+            "q7_base": hex(shape["q7_base"]),
+            "q7_minus_q5": hex(shape["q7_minus_q5"]),
+            "note": "golden-dump shape checks only; absolute runtime addresses are not gated",
+        },
         "vmid6": {key: hex(value) for key, value in observed6.items()},
         "note": "16 gvmspace records; q7/q9 are runtime in a live boot",
+    }
+
+
+def verify_paid_fallback_list(fw: str, data: bytes) -> dict[str, Any]:
+    """Verify the XO PAID fallback list structure; record-only for A0/PAID."""
+    count = read_u64(data, PAID_FALLBACK_OFFSET, "paid_fallback.count")
+    _check(
+        count == len(PAID_EXPECTED_ENTRIES),
+        "PAID_MISMATCH",
+        f"PAID fallback count {count} != {len(PAID_EXPECTED_ENTRIES)}",
+    )
+    entries = [
+        read_u64(data, PAID_FALLBACK_OFFSET + 8 + 8 * index, f"paid_fallback[{index}]")
+        for index in range(len(PAID_EXPECTED_ENTRIES))
+    ]
+    _check(
+        tuple(entries) == PAID_EXPECTED_ENTRIES,
+        "PAID_MISMATCH",
+        f"PAID fallback entries {[hex(v) for v in entries]} != pinned list",
+    )
+    for index in range(0, len(entries), 2):
+        lo = entries[index]
+        hi = entries[index + 1]
+        _check(
+            (lo >> 56) == 0x44
+            and (hi >> 56) == 0x45
+            and (lo & ((1 << 56) - 1)) == (hi & ((1 << 56) - 1)),
+            "PAID_MISMATCH",
+            f"PAID fallback pair {index // 2} is not a matching 0x44/0x45 pair",
+        )
+    next_slot = read_u64(
+        data,
+        PAID_FALLBACK_OFFSET + 8 + 8 * len(PAID_EXPECTED_ENTRIES),
+        "paid_fallback.next_slot",
+    )
+    _check(next_slot == 0, "PAID_MISMATCH", f"PAID fallback next slot {next_slot:#x} != 0")
+    tail_start = PAID_FALLBACK_OFFSET + 8 + 8 * len(PAID_EXPECTED_ENTRIES)
+    tail_slots = PAID_MAX_SLOTS - len(PAID_EXPECTED_ENTRIES)
+    tail = _slice(data, tail_start, tail_slots * 8, "paid_fallback.zero_tail")
+    _check(not any(tail), "PAID_MISMATCH", "PAID fallback 200-slot tail is not zero")
+    _check(PAID_TAIL_END == tail_start + tail_slots * 8, "INTERNAL", "PAID bound constant mismatch")
+    return {
+        "passed": True,
+        "record_only": True,
+        "a0_open": True,
+        "paid_authorized": False,
+        "offset": hex(PAID_FALLBACK_OFFSET),
+        "count": count,
+        "entries": [hex(v) for v in entries],
+        "next_slot_zero": True,
+        "zero_tail_slots": tail_slots,
+        "bound_end": hex(PAID_TAIL_END),
+        "note": "record-only A0 item 2 evidence; A0 remains open and PAID is never authorized",
     }
 
 
@@ -597,7 +817,11 @@ def verify_fields(fw: str, data: bytes) -> dict[str, Any]:
                 _check(value == expected, "FIELD_MISMATCH", f"{name} {value:#x} != {expected:#x}")
                 status = "exact_address_anchor"
         elif kind == "runtime_pointer":
-            _check(is_kernel_pointer(value), "FIELD_MISMATCH", f"{name} {value:#x} not a kernel pointer")
+            _check(
+                value != 0 and is_kernel_pointer(value) and (value & 0xF) == 0,
+                "FIELD_MISMATCH",
+                f"{name} {value:#x} is not a nonzero canonical 16-byte-aligned runtime pointer",
+            )
             status = "shape_ok"
         elif kind == "per_build_text_pointer":
             expected = spec["text_base"] + spec["ops"][name]["q"][0]
@@ -622,6 +846,248 @@ def verify_fields(fw: str, data: bytes) -> dict[str, Any]:
             "status": status,
         }
     return out
+
+
+def _calibration_hex(value: Any, label: str) -> int:
+    if not isinstance(value, str):
+        raise VerifyError("CALIBRATION_MISMATCH", f"{label} is not a hex string")
+    text = value.strip()
+    if not re.fullmatch(r"0[xX][0-9a-fA-F]+", text):
+        raise VerifyError("CALIBRATION_MISMATCH", f"{label} is not a valid hex value: {value!r}")
+    return int(text, 16)
+
+
+def verify_calibration_json(
+    fw: str, data: bytes, path: Path | None = None
+) -> dict[str, Any]:
+    """Verify the calibration JSON against its pinned file and raw dump bytes."""
+    if fw not in SPECS:
+        raise VerifyError("USAGE", f"unknown firmware {fw!r}", EXIT_USAGE)
+    spec = SPECS[fw]
+    cal_path = Path(path) if path is not None else CALIBRATION_PATHS[fw]
+    try:
+        raw = cal_path.read_bytes()
+    except OSError as exc:
+        raise VerifyError(
+            "CALIBRATION_MISMATCH", f"cannot read calibration JSON {cal_path}: {exc}"
+        ) from None
+    digest = hashlib.sha256(raw).hexdigest()
+    expected_digest = CALIBRATION_SHA256[fw]
+    _check(
+        digest == expected_digest,
+        "CALIBRATION_MISMATCH",
+        f"calibration file sha256 {digest} != {expected_digest}",
+    )
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise VerifyError(
+            "CALIBRATION_MISMATCH", f"calibration JSON {cal_path} is malformed: {exc}"
+        ) from None
+    _check(isinstance(payload, dict), "CALIBRATION_MISMATCH", "calibration JSON root is not an object")
+
+    def chk(condition: bool, message: str) -> None:
+        _check(condition, "CALIBRATION_MISMATCH", message)
+
+    chk(payload.get("firmware") == fw, f"calibration firmware {payload.get('firmware')!r} != {fw!r}")
+    chk(
+        _calibration_hex(payload.get("fw_version_hex"), "fw_version_hex") == spec["fw_hex"],
+        "calibration fw_version_hex mismatch",
+    )
+    cal_dump_sha = payload.get("kernel_data_sha256", payload.get("sha256"))
+    chk(cal_dump_sha == spec["sha256"], "calibration kernel_data sha256 mismatch")
+    runtime = payload.get("runtime")
+    chk(isinstance(runtime, dict), "calibration runtime is not an object")
+    if isinstance(runtime, dict):
+        chk(
+            _calibration_hex(runtime.get("kernel_text_base"), "runtime.kernel_text_base")
+            == spec["text_base"],
+            "calibration runtime.kernel_text_base mismatch",
+        )
+        chk(
+            _calibration_hex(runtime.get("kernel_data_base"), "runtime.kernel_data_base")
+            == spec["data_base"],
+            "calibration runtime.kernel_data_base mismatch",
+        )
+        chk(
+            _calibration_hex(runtime.get("kaslr_slide"), "runtime.kaslr_slide") == spec["slide"],
+            "calibration runtime.kaslr_slide mismatch",
+        )
+
+    checked = 0
+    if fw == "14.42":
+        fields = payload.get("fields")
+        chk(isinstance(fields, dict), "calibration fields is not an object")
+        if isinstance(fields, dict):
+            chk(set(fields) == set(FIELDS_18), "calibration field names mismatch")
+            for name, meta in FIELDS_18.items():
+                entry = fields.get(name)
+                chk(isinstance(entry, dict), f"calibration field {name} is not an object")
+                if not isinstance(entry, dict):
+                    continue
+                off = meta["offset"]
+                chk(
+                    _calibration_hex(entry.get("offset"), f"{name}.offset") == off,
+                    f"calibration {name} offset mismatch",
+                )
+                chk(
+                    _calibration_hex(entry.get("u32"), f"{name}.u32")
+                    == read_u32(data, off, f"{name}.u32"),
+                    f"calibration {name} u32 mismatch",
+                )
+                chk(
+                    _calibration_hex(entry.get("q"), f"{name}.q")
+                    == read_u64(data, off, f"{name}.q"),
+                    f"calibration {name} q mismatch",
+                )
+                checked += 1
+    else:
+        chk(
+            _calibration_hex(payload.get("static_data_base"), "static_data_base")
+            == spec["static_data_base"],
+            "calibration static_data_base mismatch",
+        )
+        verified = payload.get("verified_data_fields")
+        chk(isinstance(verified, dict), "calibration verified_data_fields is not an object")
+        if isinstance(verified, dict):
+            offset_specs = {
+                "allproc": ("offset_from_data_base", 0x28D9EA0),
+                "security_flags": ("offset_from_data_base", 0xDA4064),
+                "qa_flags": ("offset", 0xDA4088),
+                "utoken_flags": ("offset", 0xDA40F0),
+                "targetid": ("offset", 0xDA406D),
+                "rootvnode": ("offset", 0x315B510),
+                "bus_data_devices": ("offset", 0x20A8878),
+                "prison0": ("offset", 0x1F46FE0),
+                "pidhash_mask": ("offset", 0x28D9E30),
+                "pidhashtbl": ("offset", 0x28D9E38),
+                "pipe_ops_static_anchor": ("offset", 0x188F7D0),
+                "shmops": ("offset", 0x188FC98),
+                "vmid_table": ("offset", 0x2EFA570),
+                "stack_guard": ("offset", 0x2C6C310),
+                "dmap1": ("offset", 0x2E99294),
+                "dmap2": ("offset", 0x2E99298),
+            }
+            chk(set(offset_specs) <= set(verified), "calibration 14.40 fields are missing")
+            for name, (key, expected_off) in offset_specs.items():
+                entry = verified.get(name)
+                chk(isinstance(entry, dict), f"calibration field {name} is not an object")
+                if not isinstance(entry, dict):
+                    continue
+                chk(
+                    _calibration_hex(entry.get(key), f"{name}.{key}") == expected_off,
+                    f"calibration {name} offset mismatch",
+                )
+                checked += 1
+
+            def field_entry(name: str) -> dict[str, Any] | None:
+                entry = verified.get(name)
+                if not isinstance(entry, dict):
+                    return None
+                return entry
+
+            for name, off in (
+                ("allproc", 0x28D9EA0),
+                ("security_flags", 0xDA4064),
+                ("prison0", 0x1F46FE0),
+                ("pipe_ops_static_anchor", 0x188F7D0),
+            ):
+                entry = field_entry(name)
+                if entry is not None:
+                    chk(
+                        _calibration_hex(entry.get("runtime_va"), f"{name}.runtime_va")
+                        == spec["data_base"] + off,
+                        f"calibration {name} runtime_va mismatch",
+                    )
+            for name, off in (
+                ("allproc", 0x28D9EA0),
+                ("rootvnode", 0x315B510),
+                ("bus_data_devices", 0x20A8878),
+                ("pidhash_mask", 0x28D9E30),
+                ("pidhashtbl", 0x28D9E38),
+                ("stack_guard", 0x2C6C310),
+            ):
+                entry = field_entry(name)
+                if entry is not None:
+                    chk(
+                        _calibration_hex(entry.get("value_q"), f"{name}.value_q")
+                        == read_u64(data, off, f"{name}.value_q"),
+                        f"calibration {name} value_q mismatch",
+                    )
+            sec = field_entry("security_flags")
+            if sec is not None:
+                chk(
+                    _calibration_hex(sec.get("secflags_u32"), "security_flags.secflags_u32")
+                    == read_u32(data, 0xDA4064, "security_flags.secflags_u32"),
+                    "calibration security_flags secflags_u32 mismatch",
+                )
+            prison = field_entry("prison0")
+            if prison is not None:
+                chk(
+                    _calibration_hex(prison.get("static_va"), "prison0.static_va")
+                    == spec["static_data_base"] + 0x1F46FE0,
+                    "calibration prison0 static_va mismatch",
+                )
+            pipe = field_entry("pipe_ops_static_anchor")
+            if pipe is not None:
+                chk(
+                    _calibration_hex(pipe.get("static_va"), "pipe_ops_static_anchor.static_va")
+                    == spec["static_data_base"] + 0x188F7D0,
+                    "calibration pipe_ops static_va mismatch",
+                )
+                chk(
+                    _calibration_hex(pipe.get("value_q0"), "pipe_ops_static_anchor.value_q0")
+                    == read_u64(data, 0x188F7D0, "pipe_ops.q0"),
+                    "calibration pipe_ops value_q0 mismatch",
+                )
+                chk(
+                    _calibration_hex(pipe.get("value_q1"), "pipe_ops_static_anchor.value_q1")
+                    == read_u64(data, 0x188F7D8, "pipe_ops.q1"),
+                    "calibration pipe_ops value_q1 mismatch",
+                )
+            shm = field_entry("shmops")
+            if shm is not None:
+                chk(
+                    _calibration_hex(shm.get("value_q0"), "shmops.value_q0")
+                    == read_u64(data, 0x188FC98, "shmops.q0"),
+                    "calibration shmops value_q0 mismatch",
+                )
+                chk(
+                    _calibration_hex(shm.get("value_q1"), "shmops.value_q1")
+                    == read_u64(data, 0x188FCA0, "shmops.q1"),
+                    "calibration shmops value_q1 mismatch",
+                )
+            vmid_table = field_entry("vmid_table")
+            if vmid_table is not None:
+                chk(
+                    _calibration_hex(vmid_table.get("first_q"), "vmid_table.first_q")
+                    == read_u64(data, 0x2EFA570, "vmid_table.first_q"),
+                    "calibration vmid_table first_q mismatch",
+                )
+            dmap1 = field_entry("dmap1")
+            if dmap1 is not None:
+                chk(
+                    _calibration_hex(dmap1.get("u32"), "dmap1.u32")
+                    == read_u32(data, 0x2E99294, "dmap1.u32"),
+                    "calibration dmap1 mismatch",
+                )
+            dmap2 = field_entry("dmap2")
+            if dmap2 is not None:
+                chk(
+                    _calibration_hex(dmap2.get("u32"), "dmap2.u32")
+                    == read_u32(data, 0x2E99298, "dmap2.u32"),
+                    "calibration dmap2 mismatch",
+                )
+
+    return {
+        "passed": True,
+        "firmware": fw,
+        "path": str(cal_path),
+        "file_sha256": digest,
+        "kernel_data_sha256": spec["sha256"],
+        "fields_checked": checked,
+        "note": "offline calibration JSON consistency only; never marks layers ready",
+    }
 
 
 def verify_firmware(fw: str, data: bytes, *, check_hash: bool = True) -> dict[str, Any]:
@@ -651,9 +1117,11 @@ def verify_firmware(fw: str, data: bytes, *, check_hash: bool = True) -> dict[st
     checks = {
         "sysent": verify_sysent(fw, data),
         "sysentvec_extra": verify_sysentvec_extra(fw, data),
+        "sysentvec_static": verify_sysentvec_static(fw, data),
         "ops": verify_ops(fw, data),
         "pmap_dmap": verify_pmap_dmap(fw, data),
         "vmid": verify_vmid(fw, data),
+        "paid_fallback": verify_paid_fallback_list(fw, data),
         "security": verify_security_record_only(fw, data),
         "static_fields": verify_static_fields(fw, data),
         "build": verify_build(fw, data),
@@ -689,6 +1157,7 @@ def load_dump(fw: str, path: Path) -> tuple[bytes, dict[str, Any]]:
     result = verify_firmware(fw, data, check_hash=True)
     result["path"] = str(path)
     result["info_txt"] = info
+    result["calibration"] = verify_calibration_json(fw, data)
     return data, result
 
 
@@ -697,6 +1166,10 @@ def verify_cross_build(data42: bytes, data40: bytes, *, check_hash: bool = True)
     spec40 = SPECS["14.40"]
     for fw, data in (("14.42", data42), ("14.40", data40)):
         verify_firmware(fw, data, check_hash=check_hash)
+    calibration = {
+        "14.42": verify_calibration_json("14.42", data42),
+        "14.40": verify_calibration_json("14.40", data40),
+    }
 
     # The 18 data offsets are one shared table applied to both dumps.  The
     # 14.40 calibration JSON is also checked here so a table edit cannot drift
@@ -783,6 +1256,7 @@ def verify_cross_build(data42: bytes, data40: bytes, *, check_hash: bool = True)
     return {
         "passed": True,
         "shared_data_offsets": True,
+        "calibration": calibration,
         "static_values_match": static_match,
         "sysent_handler_delta": "+0x1b0 (all 735 entries)",
         "ops_qword_deltas": [hex(x) for x in expected_ops_deltas],

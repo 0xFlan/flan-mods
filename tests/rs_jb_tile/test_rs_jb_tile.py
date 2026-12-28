@@ -17,8 +17,8 @@ from copy import deepcopy
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[3]
-TOOLS = ROOT / "retail-stack" / "tools"
+ROOT = Path(__file__).resolve().parents[2]
+TOOLS = ROOT / "tools"
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
@@ -29,7 +29,6 @@ REAL_INSTALLER_SIZE = tile.INSTALLER_SIZE
 REAL_INSTALLER_SHA256 = tile.INSTALLER_SHA256
 REAL_INSTALLER_PATH = (
     ROOT
-    / "retail-stack"
     / "build"
     / "jailbreak-1442"
     / "autoloader"
@@ -82,6 +81,7 @@ class FakeConsole:
         self.slots_data: list[dict] = []
         self.hash_map: dict[str, tuple[str, int]] = {}
         self.ftp_hash_calls: list[str] = []
+        self.ftp_read_calls: list[tuple[str, int]] = []
         self.files: dict[str, bytes] = {}
         self.post_calls: list[dict] = []
         self.on_loadpayload = None
@@ -145,6 +145,7 @@ class FakeConsole:
 
     def ftp_read(self, path: str, max_bytes: int = 16 * 1024 * 1024):
         self._check_ftp()
+        self.ftp_read_calls.append((path, max_bytes))
         data = self.files.get(path)
         if data is not None and len(data) > max_bytes:
             raise ea.ConsoleError("FTP_TOO_LARGE", f"RETR {path} exceeds {max_bytes} bytes")
@@ -268,7 +269,7 @@ class TileToolTests(unittest.TestCase):
         self.assertEqual(REAL_INSTALLER_SIZE, 2770176)
         self.assertEqual(
             REAL_INSTALLER_SHA256,
-            "0bc9b0e0f2becb23f0bc9e33fe4999f277cfc9f665ca40f25eec4eb4294a280c",
+            "ae184e9d9928980c1aee5d2256d381ec603e46469609ead5b258cb1c9fbe21c1",
         )
         if REAL_INSTALLER_PATH.is_file():
             info = tile.validate_installer(
@@ -606,6 +607,37 @@ class TileToolTests(unittest.TestCase):
         )
         self.assertEqual(clock.sleeps, [1])
 
+    def test_install_marker_read_error_during_poll_fails_fast(self) -> None:
+        console = FakeConsole()
+        add_slot(console, tile.DEFAULT_FILENAME, self.fixture_data, slot="local/failfast")
+        set_installed(console, installer_running=False, tile_marker=False)
+
+        def on_load(c: FakeConsole, _path: str) -> None:
+            set_installed(c, installer_running=True, tile_marker=False)
+
+            def poll(cc: FakeConsole, n: int) -> None:
+                if n >= 2:
+                    cc.ftp_unavailable = True
+
+            c.on_process_poll = poll
+
+        console.on_loadpayload = on_load
+        clock = FakeClock()
+        exc = self.assert_console_error(
+            "FTP_UNAVAILABLE",
+            tile.install_tile,
+            console,
+            self.fixture_path,
+            slot="local/failfast",
+            install_timeout=30,
+            poll_interval=1,
+            sleep_fn=clock.sleep,
+            monotonic_fn=clock.monotonic,
+        )
+        self.assertIn(tile.TILE_MARKER_PATH, exc.message)
+        self.assertEqual(clock.sleeps, [])
+        self.assertEqual(len(console.post_calls), 1)
+
     def test_install_wrong_autoload_without_process_after_grace_fails(self) -> None:
         console = FakeConsole()
         add_slot(console, tile.DEFAULT_FILENAME, self.fixture_data)
@@ -687,6 +719,39 @@ class TileToolTests(unittest.TestCase):
         self.assertIn('"installer_running": true', exc3.message)
         self.assertEqual(clock3.sleeps, [1, 1])
         self.assertEqual(len(console3.post_calls), 1)
+
+    def test_install_running_polls_only_read_process_list_and_marker(self) -> None:
+        console = FakeConsole()
+        add_slot(console, tile.DEFAULT_FILENAME, self.fixture_data, slot="local/light")
+        set_installed(console, installer_running=False)
+
+        def on_load(c: FakeConsole, _path: str) -> None:
+            set_installed(c, installer_running=True, tile_marker=False)
+            set_autoload(c, b"partial-while-running")
+            c.on_process_poll = _finish_after_polls(finish_poll=8)
+            c.ftp_hash_calls.clear()
+            c.ftp_read_calls.clear()
+
+        console.on_loadpayload = on_load
+        clock = FakeClock()
+        result = tile.install_tile(
+            console,
+            self.fixture_path,
+            slot="local/light",
+            install_timeout=10,
+            poll_interval=1,
+            sleep_fn=clock.sleep,
+            monotonic_fn=clock.monotonic,
+        )
+        self.assertTrue(result["installed_ok"])
+        self.assertEqual(console.ftp_hash_calls, list(tile.AUTOLOAD_PATHS))
+        icon_reads = [call for call in console.ftp_read_calls if call[0] == tile.APP_ICON_PATH]
+        param_reads = [call for call in console.ftp_read_calls if call[0] == tile.APP_PARAM_PATH]
+        marker_reads = [call for call in console.ftp_read_calls if call[0] == tile.TILE_MARKER_PATH]
+        self.assertEqual(len(icon_reads), 1)
+        self.assertEqual(len(param_reads), 1)
+        self.assertEqual(len(marker_reads), 7)  # 6 cheap polls + final full inspection
+        self.assertTrue(all(max_bytes == 256 for _, max_bytes in marker_reads))
 
     def test_setup_installs_quickly_without_process_seen_when_marker_proves_install(self) -> None:
         # Installer writes marker after /install, then exits before the first
@@ -882,6 +947,72 @@ class TileToolTests(unittest.TestCase):
         wrong = tile.gather_status(console_wrong, self.fixture_path)
         self.assertEqual(wrong["pldmgr_version"], "0.6.5")
         self.assertFalse(wrong["pldmgr_version_ok"])
+
+    def test_status_require_installed_strict_exit_codes(self) -> None:
+        parser = tile.build_parser()
+        ns = parser.parse_args(["status", "--require-installed", "--json"])
+        self.assertTrue(ns.require_installed)
+        self.assertTrue(ns.json)
+        self.assertFalse(parser.parse_args(["status"]).require_installed)
+
+        console = FakeConsole()
+        set_installed(console, installer_running=False)
+        old_console = tile.ea.Console
+        tile.ea.Console = lambda host, pldmgr_port, ftp_port, timeout: console
+        try:
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = tile.main(
+                    ["status", "--json", "--require-installed",
+                     "--installer", str(self.fixture_path)]
+                )
+            self.assertEqual(rc, 0)
+            self.assertTrue(json.loads(stdout.getvalue())["installed_ok"])
+
+            set_marker(console, None)
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                rc = tile.main(
+                    ["status", "--json", "--require-installed",
+                     "--installer", str(self.fixture_path)]
+                )
+            self.assertEqual(rc, 1)
+            self.assertFalse(json.loads(stdout.getvalue())["installed_ok"])
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = tile.main(
+                    ["status", "--json", "--installer", str(self.fixture_path)]
+                )
+            self.assertEqual(rc, 0)
+
+            set_installed(console, installer_running=False)
+            console.version_value = "0.6.5"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = tile.main(
+                    ["status", "--json", "--require-installed",
+                     "--installer", str(self.fixture_path)]
+                )
+            self.assertEqual(rc, 1)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = tile.main(
+                    ["status", "--json", "--installer", str(self.fixture_path)]
+                )
+            self.assertEqual(rc, 0)
+
+            console_ftp = FakeConsole(ftp_unavailable=True)
+            tile.ea.Console = lambda host, pldmgr_port, ftp_port, timeout: console_ftp
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = tile.main(
+                    ["status", "--json", "--require-installed",
+                     "--installer", str(self.fixture_path)]
+                )
+            self.assertEqual(rc, 1)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = tile.main(
+                    ["status", "--json", "--installer", str(self.fixture_path)]
+                )
+            self.assertEqual(rc, 0)
+        finally:
+            tile.ea.Console = old_console
 
     def test_status_keeps_ftp_reachable_for_oversized_metadata(self) -> None:
         console = FakeConsole()

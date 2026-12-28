@@ -105,6 +105,8 @@ REQUIRED_FIELDS: dict[str, dict[str, dict[str, Any]]] = {
 }
 
 T2_STAGES = ["copyin", "mmap", "dmap", "mprotect", "stub", "flow"]
+T2_REFERENCE_PROOF = "t2_all_six"
+OWN_PAGE_PROOF = "own_flow_16k"
 OWN_PROVENANCE = {"own_dump", "own_console_log", "own_source"}
 FIELD_PROVENANCE = OWN_PROVENANCE | {"reference_only"}
 ARTIFACT_PROVENANCE = OWN_PROVENANCE | {"reference_only", "upstream_pin"}
@@ -662,11 +664,14 @@ def validate_fields(
                 proof = extract_own_page_proof(field)
                 if proof is None:
                     fail("PLACEHOLDER", "kernel_r5.own_page.proof has no proof method/value")
-                if proof not in {"own_flow_16k", "t2_all_six"}:
+                if proof == T2_REFERENCE_PROOF:
+                    fail(
+                        "T2_NOT_OWN_PAGE_PROOF",
+                        "T2 all-six evidence is reference-only and cannot satisfy "
+                        "kernel_r5.own_page; own_flow_16k is required",
+                    )
+                if proof != OWN_PAGE_PROOF:
                     fail("BAD_OWN_PAGE_PROOF", f"unknown own-page proof {proof!r}")
-                if proof == "t2_all_six":
-                    if t2 is None or t2.get("gate") != "GO" or len(t2.get("passed", [])) != len(T2_STAGES):
-                        fail("T2_NOT_ALL_SIX", "own_page proof cites t2_all_six while T2 is not all-six GO")
 
     if "kernel.security_flags" not in fields:
         fail("MISSING_SECURITY_FIELD", "manifest must include kernel.security_flags as runtime_record_only")
@@ -821,10 +826,9 @@ def compute_readiness(
                 continue
             if layer == "kernel_r5.own_page" and name == "kernel_r5.own_page.proof":
                 proof = extract_own_page_proof(field)
-                if proof == "t2_all_six":
-                    if t2 is None or t2.get("gate") != "GO" or len(t2.get("passed", [])) != len(T2_STAGES):
-                        reasons.append("t2_not_all_six")
-                elif proof != "own_flow_16k":
+                if proof == T2_REFERENCE_PROOF:
+                    reasons.append("t2_reference_only_not_own_page_proof")
+                elif proof != OWN_PAGE_PROOF:
                     reasons.append(f"bad_own_page_proof:{name}")
         for dep in LAYER_DEPS[layer]:
             if not ready.get(dep, False):

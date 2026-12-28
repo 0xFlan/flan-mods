@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import elnino_autostart as ea
+import rs_jb_health as health
 
 AUTOLOAD_SIZE = 2961104
 AUTOLOAD_SHA256 = "33a76cb08647876d16524e0bae8253b90e507b45f159bb41dd7e894885851529"
@@ -308,6 +309,31 @@ def _selected_config(config: dict[str, Any]) -> dict[str, Any]:
     return {key: config.get(key) for key in keys}
 
 
+def _ftp_status(console: Any) -> tuple[bool, Optional[str]]:
+    """Read one small file to test FTP without writing anything."""
+    try:
+        # Reading a missing file is fine; a connection error is not.
+        console.ftp_read(ea.PLDMGR_AUTOLOAD_PATH, max_bytes=64 * 1024)
+        return True, None
+    except ea.ConsoleError as exc:
+        return False, exc.code
+
+
+def _require_stack_ready(console: Any, pldmgr_version: str) -> None:
+    """Refuse staging/config writes unless services and FTP are healthy."""
+    blockers = health.health_blockers(
+        pldmgr_version=pldmgr_version,
+        processes=console.processes(),
+        ftp_reachable=_ftp_status(console)[0],
+        require_slots=False,
+    )
+    if blockers:
+        raise ea.ConsoleError(
+            "STACK_UNHEALTHY",
+            "console preflight failed: " + health.describe_blockers(blockers),
+        )
+
+
 def gather_status(console: Any, asset_path: Path = DEFAULT_ASSET) -> dict[str, Any]:
     """Collect read-only pldmgr, FTP, payload-slot, and staged-asset state."""
     version = console.version()
@@ -316,14 +342,7 @@ def gather_status(console: Any, asset_path: Path = DEFAULT_ASSET) -> dict[str, A
     autoload_status = console.get_json("/autoload_status")
     slots = console.slots()
 
-    ftp_error: Optional[str] = None
-    try:
-        # Reading a missing file is fine; a connection error is not.
-        console.ftp_read(ea.PLDMGR_AUTOLOAD_PATH, max_bytes=64 * 1024)
-        ftp_reachable = True
-    except ea.ConsoleError as exc:
-        ftp_reachable = False
-        ftp_error = exc.code
+    ftp_reachable, ftp_error = _ftp_status(console)
 
     staged = _remote_asset_status(console, DEFAULT_DEST)
     fallback = _remote_asset_status(console, FALLBACK_AUTOLOADER)
@@ -331,8 +350,18 @@ def gather_status(console: Any, asset_path: Path = DEFAULT_ASSET) -> dict[str, A
         {"slot": str(item.get("slot")), "path": str(item.get("path"))}
         for item in slots
     ]
+    blockers = health.health_blockers(
+        pldmgr_version=version,
+        processes=processes,
+        ftp_reachable=ftp_reachable,
+        slots=slot_list,
+        require_slots=True,
+    )
+    healthy = not blockers
     return {
-        "ok": True,
+        "ok": healthy,
+        "healthy": healthy,
+        "blockers": blockers,
         "command": "status",
         "host": console.host,
         "pldmgr_version": version,
@@ -353,6 +382,9 @@ def gather_status(console: Any, asset_path: Path = DEFAULT_ASSET) -> dict[str, A
 def _print_status_text(result: dict[str, Any]) -> None:
     print(f"Console: {result['host']}")
     print(f"pldmgr: {result['pldmgr_version']}")
+    print(f"Healthy: {'yes' if result.get('healthy') else 'no'}")
+    if result.get("blockers"):
+        print("Blockers: " + ", ".join(result["blockers"]))
     print("Processes: " + ", ".join(result["process_names"]))
     print("Config: " + json.dumps(result["config"], sort_keys=True))
     status = result["autoload_status"] if isinstance(result["autoload_status"], dict) else {}
@@ -390,18 +422,19 @@ def _print_status_text(result: dict[str, Any]) -> None:
 def cmd_status(console: Any, args: argparse.Namespace) -> int:
     result = gather_status(console, getattr(args, "asset", DEFAULT_ASSET))
     _print_status_text(result)
-    return 0
+    return 0 if result["healthy"] else 1
 
 
 def cmd_json_status(console: Any, args: argparse.Namespace) -> int:
     result = gather_status(console, getattr(args, "asset", DEFAULT_ASSET))
     print(json.dumps(result, indent=2, sort_keys=True))
-    return 0
+    return 0 if result["healthy"] else 1
 
 
 def cmd_stage(console: Any, args: argparse.Namespace) -> int:
-    console.require_version()
+    version = console.require_version()
     ea.require_no_game(console)
+    _require_stack_ready(console, version)
     result = stage_asset(
         console,
         Path(args.asset),
@@ -417,8 +450,9 @@ def backup_path_for(args: argparse.Namespace) -> Path:
 
 
 def cmd_configure(console: Any, args: argparse.Namespace) -> int:
-    console.require_version()
+    version = console.require_version()
     ea.require_no_game(console)
+    _require_stack_ready(console, version)
     verified = ea.verify_required_slots(console)
     shadows = ea.find_shadow_configs(console)
     if shadows:
@@ -517,8 +551,9 @@ def cmd_rollback(console: Any, args: argparse.Namespace) -> int:
         except (ValueError, TypeError, binascii.Error) as exc:
             raise ea.ConsoleError("BACKUP_INVALID", f"bad autoload_txt_b64: {exc}") from None
 
-    # Validate the backup and FTP reachability before the first mutation.
+    # Validate the backup, version, game state, and FTP before mutation.
     console.require_version()
+    ea.require_no_game(console)
     console.ftp_read(ea.PLDMGR_AUTOLOAD_PATH, max_bytes=64 * 1024)
 
     console.set_config(patch)

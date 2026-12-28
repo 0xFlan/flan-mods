@@ -39,16 +39,32 @@ Both local archives match the upstream `SHA256SUMS.txt` files.
 
 ## Real Vehicles Pack
 
-Not tested: no pack files exist on this machine. The pack is a 3.7 GB Xbox
-archive overlay with no licence file; it is not a `.asi`/`.dll` folder for
-`rs-pcmod`. The PS5 route needs a retail `01.003.001` archive profile and a
-same-size RPF9 repack, as recorded in
-`inputs/vehicles-pack-feasibility-2026-12-28.md`. It stays `unsupported` in
-the browser catalog.
+Real Vehicles Pack is not a `.asi`/`.dll` folder for `rs-pcmod` and is not
+marked unsupported. It is a `vehicle_pack` catalog entry with runtime
+`vimodloader`.
+
+- Host listing: `catalog/mods.json` has all three release files with exact
+  sizes and SHA-256 values.
+- Host staging: on 2026-12-28 `rs-modbrowser install catalog/mods.json
+  real-vehicles-pack` downloaded all three files through GitHub's allowlisted
+  redirect (3,710,220,096 B total) and verified each size and SHA-256. The
+  staged folder had `levels.o6tail.part1`, `levels.o6tail.part2` and
+  `pack-extras.zip` raw. The temporary copy was deleted after the check.
+- PS5 route: VIModLoader beta 0.34 reads the raw files from
+  `/data/GTAVI-MODS/Real Vehicles Pack/` and converts the vehicle models for
+  PS5 on the console (no RPF9 rebuild, no game keys). See
+  `docs/ALL-MODS-SUPPORT.md`.
+- Not tested on this console: it is unreachable. No mod code was executed.
+
+All six entries in `catalog/mods.json` (Kerosene, Homestead, Real Vehicles
+Pack, Fight Club VI, SuperGTA and VI Emotes) were also downloaded from their
+real release URLs and passed size+hash checks on the host on 2026-12-28.
 
 ## Limit
 
-Both converted packages need a console loader that links `pcm/runtime` and
-`pcm/shim` with real host filesystem and graphics callbacks. That link does
-not exist yet, so neither mod can run in-game. Console testing is blocked
-because the console is unreachable.
+PC mods and vehicle packs use VIModLoader beta 0.34 as the PS5 runtime
+backend. Its README lists Kerosene, Homestead, Real Vehicles Pack, Fight Club,
+SuperGTA and VI Emotes as tested, but this console has not run it. Our own
+`.pcm` route still needs a console loader that links `pcm/runtime` and
+`pcm/shim` with real host filesystem and graphics callbacks. Console testing
+is blocked because the console is unreachable.

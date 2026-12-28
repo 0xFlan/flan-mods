@@ -32,15 +32,20 @@ console). The menu also carries upstream offsets for `01.002.001`.
   [`pcm/runtime/README.md`](pcm/runtime/README.md) and
   [`docs/contracts/RS-PCMOD.md`](docs/contracts/RS-PCMOD.md).
 - **Mod browser (host stage 1)** — `menu/rs_menu_mock.py` renders a
-  full-screen 960x540 browser (catalog list, filters, detail panel, progress
-  and error states). `tools/modbrowser/rs-modbrowser` validates a catalog,
-  downloads listed `.json`/`.pcm`/`.rsmod` files over allowlisted HTTPS with
-  size and SHA-256 checks, validates them offline and installs them
-  atomically into a local staging folder. The console menu and loader do not
-  have the browser yet and no mod code is executed. Listing sources, layout
-  and the staged install flow are in
-  [`docs/MOD-BROWSER-PLAN.md`](docs/MOD-BROWSER-PLAN.md);
-  Payload Manager listing steps are in
+  full-screen 960x540 browser (catalog list, filters, detail panel, runtime
+  and dependency labels, progress and error states). Every catalog mod is
+  installable; there is no unsupported state. `tools/modbrowser/rs-modbrowser`
+  validates a catalog, downloads listed files over allowlisted HTTPS (with
+  allowlisted HTTPS redirects), checks exact size and SHA-256, validates them
+  offline and installs atomically into a local staging folder. Kinds: `decl`,
+  `pcm`, `rsmod`, `vimod` (PC mod zip) and `vehicle_pack` (Real Vehicles
+  Pack). `catalog/mods.json` lists six real first-party mods. PC mods and
+  vehicle packs use VIModLoader beta 0.34 as the PS5 runtime backend; see
+  [`docs/ALL-MODS-SUPPORT.md`](docs/ALL-MODS-SUPPORT.md).
+  The console menu and loader do not have the browser yet and no mod code is
+  executed. Listing sources, layout and the staged install flow are in
+  [`docs/MOD-BROWSER-PLAN.md`](docs/MOD-BROWSER-PLAN.md); Payload Manager
+  listing steps are in
   [`docs/PAYLOAD-MANAGER-LISTING.md`](docs/PAYLOAD-MANAGER-LISTING.md).
 - **Safety model** — check-only payload first, one menu at a time, safe mode
   after an unclean exit, story mode only, no Online, no stock-file edits, no
@@ -69,17 +74,23 @@ console). The menu also carries upstream offsets for `01.002.001`.
   covered). It is not linked into the console payload, and the VISE runtime
   shim is not built.
 - **Mod browser host tools** pass their offline tests: 25 menu mock tests
-  (including the full-screen browser) and 17 `rs-modbrowser` catalog and
-  installer tests. Kerosene v0.15.0-alpha and Homestead v0.5.3 archives match
-  upstream checksums, convert with exit 0 and map under the host shim with
-  ASan/UBSan. They do not run in-game yet. Real Vehicles Pack is not local
-  and stays unsupported.
+  (including the full-screen browser) and 25 `rs-modbrowser` catalog and
+  installer tests. `catalog/mods.json` lists Kerosene, Homestead, Real
+  Vehicles Pack, Fight Club VI, SuperGTA and VI Emotes with first-party URLs
+  and SHA-256 values. All six entries were downloaded from their real release
+  URLs and passed exact size and SHA-256 verification on the host on
+  2026-12-28, including the 3.7 GB Real Vehicles Pack. PC mods and vehicle packs run through
+  VIModLoader beta 0.34; the host path is tested, but console behavior is not
+  tested yet. The converted `.pcm` route still needs console runtime work.
 
 ## Requirements
 
 - Jailbroken PS5 with GTA VI `PPSA01547 01.003.001` (FW 14.42 tested) in
   story mode.
 - Payload delivery: `elfldr` (port 9021) or `pldmgr` (port 8084).
+- For PC mods and vehicle packs: VIModLoader beta 0.34 (GPL-3.0, pinned in
+  `docs/ALL-MODS-SUPPORT.md`) is the PS5 runtime backend. Luau mods also need
+  VISE (`vise-luau.asi`).
 - Host build: Python 3.11+, clang/clang++ (C++20 for the menu base and RS
   layer, C++17 for the runtime core), GNU make, and for console ELFs the
   pinned `ps5-payload-sdk`/`sdk-nxg` commit
@@ -171,8 +182,10 @@ tools/rsmod/               rs-mod-decl validator and .rsmod tools
 tools/rs_archive/          archive reader/writer research tools
 tools/pcmod/               rs-pcmod: universal PC mod converter (Python, MIT)
 tools/modbrowser/          host-side mod catalog validator and verified installer
+catalog/mods.json          real first-party mod listings for the browser
 pcm/runtime/               C++17 runtime core for rs-pcmod/1 packages (MIT)
 pcm/shim/                  Win32/CRT/GDI+/ViceHook shim + host filesystem (MIT)
+docs/ALL-MODS-SUPPORT.md   runtime routes, Real Vehicles Pack conversion, VIModLoader pin
 tests/pcm_runtime/         runtime core host tests and fixtures
 tests/pcm_shim/            shim host tests, fixture generator and key check
 xom/                       GPL console payload sources and vendored trees

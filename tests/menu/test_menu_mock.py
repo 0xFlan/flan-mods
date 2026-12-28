@@ -542,13 +542,15 @@ class ModBrowserTests(unittest.TestCase):
         texts = texts_of(mock)
         self.assertIn("Kerosene", texts)
         self.assertIn("Homestead", texts)
-        self.assertNotIn("Real Vehicles Pack", texts)
-
-        mock.handle(mm.InputFrame.of("RIGHT"))  # UNSUPPORTED
-        self.assertEqual(mock.browser.filter_name, "UNSUPPORTED")
-        texts = texts_of(mock)
         self.assertIn("Real Vehicles Pack", texts)
         self.assertNotIn("Demo Trainer", texts)
+
+        mock.handle(mm.InputFrame.of("RIGHT"))  # UPDATES
+        self.assertEqual(mock.browser.filter_name, "UPDATES")
+        texts = texts_of(mock)
+        self.assertIn("Sample Decl Patch", texts)
+        self.assertNotIn("Demo Trainer", texts)
+        self.assertNotIn("Kerosene", texts)
         mock.handle(mm.InputFrame.of("LEFT"))  # AVAILABLE again
         self.assertEqual(mock.browser.filter_name, "AVAILABLE")
 
@@ -558,12 +560,13 @@ class ModBrowserTests(unittest.TestCase):
         self.assertEqual(mock.browser.mode, "detail")
         texts = texts_of(mock)
         for token in (
-            "MOD DETAIL", "ACCEPT: INSTALL", "AUTHOR: ACDevkit", "KIND: pcm",
-            "STATE: AVAILABLE", "VERSION: 0.15.0-alpha",
+            "MOD DETAIL", "ACCEPT: INSTALL", "AUTHOR: ACDevkit", "KIND: vimod",
+            "STATE: AVAILABLE", "VERSION: 0.15.0-alpha", "RUNTIME: vimodloader",
         ):
             self.assertIn(token, texts)
         self.assertTrue(any(t.startswith("SOURCE:") for t in texts))
-        self.assertTrue(any("PC menu mod" in t for t in texts))
+        self.assertTrue(any("VIModLoader runtime" in t for t in texts))
+        self.assertFalse(any(t.startswith("NEEDS:") for t in texts))
         self.assertTrue(all(t.isascii() for t in texts))
 
         result = mock.handle(mm.InputFrame.of("BACK"))
@@ -618,19 +621,35 @@ class ModBrowserTests(unittest.TestCase):
         self.assertEqual((patch.state, patch.installed_version), ("installed", "1.1.0"))
         self.assertEqual(mock.browser.status, "Updated Sample Decl Patch 1.0.0 -> 1.1.0")
 
-        # Unsupported entries enter the error state without changing state.
-        mock.handle(mm.InputFrame.of("BACK"))  # list
-        mock.handle(mm.InputFrame.of("RIGHT"))  # AVAILABLE
-        mock.handle(mm.InputFrame.of("RIGHT"))  # UNSUPPORTED
-        mock.handle(mm.InputFrame.of("ACCEPT"))  # details
-        result = mock.handle(mm.InputFrame.of("ACCEPT"))  # unsupported action
-        self.assertIn("browser:unsupported:real-vehicles-pack", result.events)
+        # The Real Vehicles Pack installs like every other catalog entry.
+        mock.handle(mm.InputFrame.of("BACK"))  # list (INSTALLED filter)
+        mock.handle(mm.InputFrame.of("LEFT"))  # ALL filter
+        self.assertEqual(mock.browser.filter_name, "ALL")
+        mock.handle(mm.InputFrame.of("DOWN"))  # Homestead
+        mock.handle(mm.InputFrame.of("DOWN"))  # Real Vehicles Pack
+        self.assertEqual(mock.browser.selected, 2)
+        result = mock.handle(mm.InputFrame.of("ACCEPT"))  # details
+        self.assertEqual(result.events, ("browser:detail:real-vehicles-pack",))
+        texts = texts_of(mock)
+        for token in (
+            "AUTHOR: Politohh", "KIND: vehicle_pack", "STATE: AVAILABLE",
+            "VERSION: 1.0.0-wip", "RUNTIME: vimodloader", "ACCEPT: INSTALL",
+        ):
+            self.assertIn(token, texts)
+        self.assertTrue(any("Auto-converted" in t for t in texts))
+        result = mock.handle(mm.InputFrame.of("ACCEPT"))  # install
+        self.assertIn("browser:install:real-vehicles-pack", result.events)
         vehicles = mock.browser_selected_entry()
         assert vehicles is not None
-        self.assertEqual(vehicles.state, "unsupported")
-        self.assertEqual(mock.browser.error, "vehicle_pack mods are not supported yet")
-        self.assertIsNone(mock.browser.progress)
-        self.assertIn("ERROR: vehicle_pack mods are not supported yet", texts_of(mock))
+        self.assertEqual(vehicles.id, "real-vehicles-pack")
+        self.assertEqual((vehicles.state, vehicles.installed_version),
+                         ("installed", "1.0.0-wip"))
+        self.assertEqual(mock.browser.status, "Installed Real Vehicles Pack 1.0.0-wip")
+        self.assertEqual(mock.browser.progress, 1.0)
+        self.assertEqual(mock.browser.error, "")
+        texts = texts_of(mock)
+        self.assertTrue(any(t.startswith("100%  Installed Real Vehicles Pack") for t in texts))
+        self.assertIn("ACCEPT: REMOVE", texts)
 
         # Empty catalog and empty filter result render clear empty states.
         mock.browser.catalog.clear()
@@ -665,20 +684,32 @@ class ModBrowserTests(unittest.TestCase):
         entries = mm.load_mod_catalog(fixture)
         self.assertEqual(entries, mm.default_mod_catalog())
         self.assertEqual([e.state for e in entries],
-                         ["available", "available", "unsupported", "installed", "update"])
+                         ["available", "available", "available", "installed", "update"])
+        self.assertEqual([e.runtime for e in entries],
+                         ["vimodloader", "vimodloader", "vimodloader", "rs-loader", "rs-loader"])
+        self.assertTrue(all(e.requires == "" for e in entries))
+        self.assertEqual([e.kind for e in entries],
+                         ["vimod", "vimod", "vehicle_pack", "decl", "decl"])
         mock = mm.RSMenuMock(mm.MenuState(), catalog=entries)
         mock.handle(mm.InputFrame.of("L1", "R3"))
         select_in_page(mock, "mods-browse")
         mock.handle(mm.InputFrame.of("ACCEPT"))
         self.assertTrue(mock.browser.open)
         self.assertIn("Kerosene", texts_of(mock))
-        self.assertEqual(mm.format_size(26818923), "25.6 MB")
+        self.assertEqual(mm.format_size(12251134), "11.7 MB")
+        self.assertEqual(mm.format_size(99134086), "94.5 MB")
         self.assertEqual(mm.format_size(3710220096), "3.46 GB")
         self.assertEqual(mm.format_size(2048), "2 KB")
         self.assertEqual(mm.format_size(12), "12 B")
+        defaulted = mm.ModCatalogEntry(id="x", name="X", author="A", version="1",
+                                       kind="decl", size_bytes=1)
+        self.assertEqual((defaulted.runtime, defaulted.requires), ("rs-loader", ""))
         with self.assertRaises(ValueError):
             mm.ModCatalogEntry(id="x", name="X", author="A", version="1",
                                kind="decl", size_bytes=1, state="bogus")
+        with self.assertRaises(ValueError):
+            mm.ModCatalogEntry(id="x", name="X", author="A", version="1",
+                               kind="decl", size_bytes=1, runtime="")
         with tempfile.TemporaryDirectory() as tmp:
             bad = pathlib.Path(tmp) / "bad.json"
             bad.write_text(json.dumps({"mods": [{"id": "x", "name": "X", "author": "A",
@@ -692,6 +723,39 @@ class ModBrowserTests(unittest.TestCase):
             empty = pathlib.Path(tmp) / "empty.json"
             empty.write_text("[]", encoding="utf-8")
             self.assertEqual(mm.load_mod_catalog(empty), [])
+            needs = pathlib.Path(tmp) / "needs.json"
+            needs.write_text(json.dumps({"mods": [{
+                "id": "vi-emotes", "name": "VI Emotes", "author": "skicarver522",
+                "version": "2.0.1", "kind": "vimod", "size_bytes": 4096,
+                "state": "available", "runtime": "vimodloader", "requires": "VISE 1.1.0",
+                "summary": "Luau and native emote package that needs the VISE runtime installed too.",
+                "source": "github:skicarver522/VI-Emotes",
+            }]}), encoding="utf-8")
+            loaded = mm.load_mod_catalog(needs)
+            self.assertEqual((loaded[0].runtime, loaded[0].requires),
+                             ("vimodloader", "VISE 1.1.0"))
+        # NEEDS is shown when set; detail text stays above the action button.
+        entry = mm.ModCatalogEntry(
+            id="vi-emotes", name="VI Emotes", author="skicarver522",
+            version="2.0.1", kind="vimod", size_bytes=4096, state="available",
+            runtime="vimodloader", requires="VISE 1.1.0",
+            summary="Luau and native emote package that needs the VISE runtime installed too.",
+            source="github:skicarver522/VI-Emotes",
+        )
+        need_mock = mm.RSMenuMock(mm.MenuState(), catalog=[entry])
+        need_mock.handle(mm.InputFrame.of("L1", "R3"))
+        select_in_page(need_mock, "mods-browse")
+        need_mock.handle(mm.InputFrame.of("ACCEPT"))
+        need_mock.handle(mm.InputFrame.of("ACCEPT"))  # details
+        texts = texts_of(need_mock)
+        for token in ("RUNTIME: vimodloader", "NEEDS: VISE 1.1.0", "ACCEPT: INSTALL"):
+            self.assertIn(token, texts)
+        self.assertTrue(any("Luau and native emote" in t for t in texts))
+        canvas = mm.render_menu(need_mock)
+        detail_text_y = [cmd[2] for cmd in canvas.commands
+                         if cmd[0] == "text" and cmd[1] == 562 and cmd[2] < 402]
+        self.assertTrue(detail_text_y)
+        self.assertLessEqual(max(detail_text_y) + 14, 402)
 
     def test_browser_cli_preview_png(self) -> None:
         script = ROOT / "menu" / "rs_menu_mock.py"

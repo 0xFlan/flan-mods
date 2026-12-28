@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import io
 import json
 import os
 import ssl
@@ -13,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -100,6 +102,41 @@ def make_entry(
         "url": f"{origin}{path}",
         "size": len(data),
         "sha256": sha256_hex(data),
+    }
+    entry.update(extra)
+    return entry
+
+
+def make_zip(entries: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def make_pack_entry(
+    origin: str,
+    mod_id: str,
+    items: list[tuple[str, str, bytes]],
+    **extra: Any,
+) -> dict[str, Any]:
+    entry = {
+        "id": mod_id,
+        "name": mod_id.replace("_", " ").title(),
+        "version": "1.0.0",
+        "author": "Tester",
+        "summary": "Test vehicle pack.",
+        "kind": "vehicle_pack",
+        "files": [
+            {
+                "name": name,
+                "url": f"{origin}{path}",
+                "size": len(data),
+                "sha256": sha256_hex(data),
+            }
+            for name, path, data in items
+        ],
     }
     entry.update(extra)
     return entry
@@ -193,9 +230,52 @@ class BrowserCatalogTests(unittest.TestCase):
 
     def test_example_catalog_valid(self) -> None:
         catalog = mb.load_catalog(EXAMPLE_CATALOG)
-        self.assertEqual(len(catalog.entries), 1)
-        self.assertEqual(catalog.entries[0].kind, "decl")
+        self.assertEqual(
+            [entry.kind for entry in catalog.entries],
+            ["decl", "pcm", "rsmod", "vimod", "vehicle_pack"],
+        )
         self.assertEqual(catalog.entries[0].filename, "demo_trainer.json")
+        self.assertEqual(catalog.entries[3].filename, "demo_vimod.zip")
+        self.assertEqual(catalog.entries[4].filename, "demo_vehicle_pack")
+        self.assertEqual(
+            catalog.entries[4].total_size, 268435456 + 128973936
+        )
+        self.assertEqual(catalog.entries[3].runtime, "vimodloader")
+        self.assertEqual(catalog.max_package_bytes, mb.MAX_PACKAGE_BYTES)
+
+    def test_real_catalog_valid(self) -> None:
+        catalog = mb.load_catalog(ROOT / "catalog" / "mods.json")
+        by_id = {entry.id: entry for entry in catalog.entries}
+        self.assertEqual(
+            set(by_id),
+            {
+                "kerosene",
+                "homestead",
+                "real-vehicles-pack",
+                "fight-club-vi",
+                "supergta",
+                "vi-emotes",
+            },
+        )
+        rvp = by_id["real-vehicles-pack"]
+        self.assertEqual(rvp.kind, "vehicle_pack")
+        self.assertEqual(rvp.runtime, "vimodloader")
+        self.assertEqual(len(rvp.files), 3)
+        self.assertEqual(rvp.total_size, 3710220096)
+        self.assertEqual(
+            [f.name for f in rvp.files],
+            [
+                "Real Vehicles Pack/levels.o6tail.part1",
+                "Real Vehicles Pack/levels.o6tail.part2",
+                "Real Vehicles Pack/pack-extras.zip",
+            ],
+        )
+        self.assertEqual(by_id["kerosene"].kind, "vimod")
+        self.assertEqual(by_id["homestead"].kind, "vimod")
+        self.assertEqual(by_id["supergta"].requires, ("vise",))
+        self.assertEqual(by_id["vi-emotes"].requires, ("vise",))
+        self.assertIn("https://release-assets.githubusercontent.com", catalog.origins)
+        self.assertIn("https://lucia.st", catalog.origins)
 
     def test_origin_normalization(self) -> None:
         doc = base_doc("https://EXAMPLE.com:443/")
@@ -226,6 +306,19 @@ class BrowserCatalogTests(unittest.TestCase):
         for value in (0, True, mb.MAX_TIMEOUT_SECONDS + 1, 1.5):
             d = base_doc(); d["limits"]["timeout_seconds"] = value
             self.assert_bad(d, "timeout_seconds")
+        for value in (0, -1, True, "5", 1.5, mb.MAX_PACKAGE_BYTES + 1):
+            d = base_doc(); d["limits"]["max_package_bytes"] = value
+            self.assert_bad(d, "max_package_bytes")
+        d = base_doc()
+        self.assertEqual(
+            load_doc(d).max_package_bytes, mb.MAX_PACKAGE_BYTES
+        )
+        d["limits"]["max_package_bytes"] = 12345
+        self.assertEqual(load_doc(d).max_package_bytes, 12345)
+        d = base_doc()
+        d["limits"]["max_package_bytes"] = 100
+        d["mods"][0]["size"] = 101
+        self.assert_bad(d, "max_package_bytes")
         for value in (0, True, mb.MAX_ENTRIES + 1):
             d = base_doc(); d["limits"]["max_entries"] = value
             self.assert_bad(d, "max_entries")
@@ -313,19 +406,128 @@ class BrowserCatalogTests(unittest.TestCase):
         d = base_doc(); d["mods"][0]["source_page"] = "https://example.com/mod"
         self.assertEqual(load_doc(d).entries[0].source_page, "https://example.com/mod")
 
+    def test_strict_optional_fields(self) -> None:
+        d = base_doc()
+        d["mods"][0]["runtime"] = "vimodloader"
+        d["mods"][0]["requires"] = ["vise"]
+        entry = load_doc(d).entries[0]
+        self.assertEqual(entry.runtime, "vimodloader")
+        self.assertEqual(entry.requires, ("vise",))
+        d = base_doc()
+        d["mods"][0]["runtime"] = None
+        self.assert_bad(d, "runtime")
+        for value in ("", "Upper", "bad runtime", "x" * 33, 5, "a/b"):
+            d = base_doc()
+            d["mods"][0]["runtime"] = value
+            self.assert_bad(d, "runtime")
+        for value in ("vise", [5], ["vise", "vise"], ["Bad"], ["x" * 33], ["a"] * 9):
+            d = base_doc()
+            d["mods"][0]["requires"] = value
+            self.assert_bad(d, "requires")
+        d = base_doc()
+        d["mods"][0]["requires"] = []
+        self.assertEqual(load_doc(d).entries[0].requires, ())
+
+    def test_strict_vehicle_pack_files(self) -> None:
+        origin = "https://example.com"
+        items = [
+            ("Real Vehicles Pack/levels.o6tail.part1", "/mods/p1", b"abc"),
+            ("Real Vehicles Pack/pack-extras.zip", "/mods/extras", b"de"),
+        ]
+
+        def pack_doc(pack_items: list[tuple[str, str, bytes]], **extra: Any) -> dict[str, Any]:
+            d = base_doc(origin)
+            d["mods"] = [make_pack_entry(origin, "vehicles", pack_items, **extra)]
+            return d
+
+        catalog = load_doc(pack_doc(items))
+        entry = catalog.entries[0]
+        self.assertEqual(entry.kind, "vehicle_pack")
+        self.assertEqual(entry.filename, "vehicles")
+        self.assertEqual(entry.total_size, 5)
+        self.assertEqual(
+            [item.name for item in entry.files],
+            [name for name, _, _ in items],
+        )
+        self.assertIsNone(entry.url)
+        self.assertEqual(entry.files[0].url, f"{origin}/mods/p1")
+
+        d = pack_doc(items)
+        del d["mods"][0]["files"]
+        self.assert_bad(d, "missing field files")
+        for files in ("no", [], "x", [None] * (mb.MAX_PACK_FILES + 1)):
+            d = pack_doc(items)
+            d["mods"][0]["files"] = files
+            self.assert_bad(d, "files")
+        d = pack_doc(items)
+        d["mods"][0]["url"] = f"{origin}/mods/x"
+        self.assert_bad(d, "unknown field url")
+        d = pack_doc(items)
+        d["mods"][0]["files"][0]["extra"] = 1
+        self.assert_bad(d, "unknown field")
+        d = pack_doc(items)
+        del d["mods"][0]["files"][0]["sha256"]
+        self.assert_bad(d, "missing field")
+
+        bad_names = [
+            "/abs", "../up", "a/../b", "a\\b", "a//b", "C:/x", "a/",
+            ".", "..", "", "nul", "dir/con.txt", "a/./b", "a/b.", "a/b ",
+        ]
+        for name in bad_names:
+            d = pack_doc([(name, "/mods/x", b"x")])
+            with self.subTest(name=name):
+                self.assert_bad(d, "name")
+        d = pack_doc([
+            ("Real Vehicles Pack/a", "/mods/a", b"a"),
+            ("real vehicles pack/A", "/mods/b", b"b"),
+        ])
+        self.assert_bad(d, "duplicate file name")
+        d = pack_doc([
+            ("folder", "/mods/a", b"a"),
+            ("folder/file", "/mods/b", b"b"),
+        ])
+        self.assert_bad(d, "conflicts with directory")
+
+        d = pack_doc(items)
+        d["mods"][0]["files"][0]["url"] = "http://example.com/mods/p1"
+        self.assert_bad(d, "url")
+        d = pack_doc(items)
+        d["mods"][0]["files"][0]["url"] = "https://other.example/mods/p1"
+        self.assert_bad(d, "origin is not allowlisted")
+        d = pack_doc(items)
+        d["mods"][0]["files"][0]["sha256"] = "A" * 64
+        self.assert_bad(d, "sha256")
+        for size in (0, -1, True, 1.5, mb.MAX_DOWNLOAD_BYTES * 2):
+            d = pack_doc(items)
+            d["mods"][0]["files"][0]["size"] = size
+            self.assert_bad(d, "size")
+        d = pack_doc(items)
+        d["limits"]["max_download_bytes"] = 2
+        self.assert_bad(d, "size")
+        d = pack_doc(items)
+        d["limits"]["max_package_bytes"] = 4
+        self.assert_bad(d, "max_package_bytes")
+
+        d = pack_doc(items, runtime="vimodloader", requires=["vise"])
+        entry = load_doc(d).entries[0]
+        self.assertEqual(entry.runtime, "vimodloader")
+        self.assertEqual(entry.requires, ("vise",))
+        d = pack_doc(items, signature="ab" * 64)
+        self.assertEqual(len(load_doc(d).entries[0].signature), 128)
+
     def test_duplicate_ids_and_bytes(self) -> None:
         d = base_doc()
         d["mods"].append(copy.deepcopy(d["mods"][0]))
         self.assert_bad(d, "duplicate id")
         raw = (
-            '{"schema":"rs-modbrowser-catalog/1","schema":"rs-modbrowser-catalog/1",'
+            '{"schema":"rs-modbrowser-catalog/2","schema":"rs-modbrowser-catalog/2",'
             '"allowed_origins":["https://example.com"],'
             '"limits":{"max_download_bytes":10,"timeout_seconds":1},"mods":[]}'
         ).encode()
         with self.assertRaises(mb.CatalogError):
             mb.parse_catalog_bytes(raw)
         raw = (
-            '{"schema":"rs-modbrowser-catalog/1","allowed_origins":["https://example.com"],'
+            '{"schema":"rs-modbrowser-catalog/2","allowed_origins":["https://example.com"],'
             '"limits":{"max_download_bytes":NaN,"timeout_seconds":1},"mods":[]}'
         ).encode()
         with self.assertRaises(mb.CatalogError):
@@ -432,6 +634,202 @@ class BrowserInstallTests(unittest.TestCase):
                 [p.name for p in self.target.iterdir()], ["goodpcm.pcm"]
             )
 
+    def test_install_vimod_success_and_replace(self) -> None:
+        archive = make_zip({
+            "Kerosene.asi": b"asi-bytes",
+            "Kerosene/data.txt": b"data",
+        })
+        routes = {"/mods/kerosene.zip": (200, {}, archive)}
+        with HttpsFixtureServer(routes) as server:
+            doc = base_doc(server.origin)
+            doc["mods"] = [
+                make_entry(
+                    server.origin, "kerosene", "vimod", "/mods/kerosene.zip",
+                    archive, runtime="vimodloader", requires=[],
+                )
+            ]
+            catalog = load_doc(doc)
+            entry = catalog.find("kerosene")
+            result = mb.install_entry(catalog, entry, self.target, self.ctx)
+            self.assertEqual(result.path, self.target / "kerosene")
+            self.assertEqual(result.validated_with, "zip-central-directory")
+            installed = result.path / "kerosene.zip"
+            self.assertEqual(installed.read_bytes(), archive)
+            self.assertEqual([p.name for p in self.target.iterdir()], ["kerosene"])
+            self.assertTrue(mb._installed_state(entry, self.target))
+
+            installed.write_bytes(b"old")
+            (result.path / "extra.txt").write_text("stale", encoding="utf-8")
+            self.assertFalse(mb._installed_state(entry, self.target))
+
+            result2 = mb.install_entry(catalog, entry, self.target, self.ctx)
+            self.assertEqual(result2.path, self.target / "kerosene")
+            self.assertEqual(installed.read_bytes(), archive)
+            self.assertFalse((result2.path / "extra.txt").exists())
+            self.assertEqual([p.name for p in self.target.iterdir()], ["kerosene"])
+            self.assertTrue(mb._installed_state(entry, self.target))
+
+    def test_install_vimod_rejects_bad_zip_and_hash(self) -> None:
+        good = make_zip({"plugin.asi": b"ok"})
+        broken = b"PK\x03\x04broken"
+        routes = {
+            "/mods/good.zip": (200, {}, good),
+            "/mods/bad.zip": (200, {}, broken),
+        }
+        with HttpsFixtureServer(routes) as server:
+            bad_doc = base_doc(server.origin)
+            bad_doc["mods"] = [
+                make_entry(
+                    server.origin, "pcmod", "vimod", "/mods/bad.zip", broken,
+                    runtime="vimodloader",
+                )
+            ]
+            bad_catalog = load_doc(bad_doc)
+            with self.assertRaises(mb.VerificationError) as ctx:
+                mb.install_entry(
+                    bad_catalog, bad_catalog.find("pcmod"), self.target, self.ctx
+                )
+            self.assertIn("zip-central-directory", str(ctx.exception))
+            self.assert_clean_target()
+
+            good_doc = base_doc(server.origin)
+            good_doc["mods"] = [
+                make_entry(
+                    server.origin, "pcmod", "vimod", "/mods/good.zip", good,
+                    runtime="vimodloader",
+                )
+            ]
+            good_catalog = load_doc(good_doc)
+            result = mb.install_entry(
+                good_catalog, good_catalog.find("pcmod"), self.target, self.ctx
+            )
+            self.assertEqual((result.path / "pcmod.zip").read_bytes(), good)
+
+            with self.assertRaises(mb.VerificationError):
+                mb.install_entry(
+                    bad_catalog, bad_catalog.find("pcmod"), self.target, self.ctx
+                )
+            self.assertEqual((result.path / "pcmod.zip").read_bytes(), good)
+            self.assertEqual([p.name for p in self.target.iterdir()], ["pcmod"])
+
+            mismatch_doc = base_doc(server.origin)
+            mismatch_doc["mods"] = [
+                make_entry(
+                    server.origin, "pcmod2", "vimod", "/mods/good.zip", good,
+                    runtime="vimodloader", sha256="0" * 64,
+                )
+            ]
+            mismatch_catalog = load_doc(mismatch_doc)
+            fresh = self.dir / "fresh"
+            with self.assertRaises(mb.VerificationError) as ctx:
+                mb.install_entry(
+                    mismatch_catalog, mismatch_catalog.find("pcmod2"), fresh,
+                    self.ctx,
+                )
+            self.assertIn("SHA-256", str(ctx.exception))
+            self.assertEqual(list(fresh.iterdir()), [])
+
+    def test_install_vehicle_pack_success_and_replace(self) -> None:
+        part1 = b"part-one-data" * 10
+        part2 = b"part-two-data" * 12
+        extras = make_zip({
+            "mods/opensix-lite.txt": b"# index\n",
+            "mods/levels.o6meta": b"meta",
+        })
+        routes = {
+            "/rvp/part1": (200, {}, part1),
+            "/rvp/part2": (200, {}, part2),
+            "/rvp/extras.zip": (200, {}, extras),
+        }
+        with HttpsFixtureServer(routes) as server:
+            doc = base_doc(server.origin)
+            doc["mods"] = [
+                make_pack_entry(
+                    server.origin,
+                    "real-vehicles-pack",
+                    [
+                        ("Real Vehicles Pack/levels.o6tail.part1", "/rvp/part1", part1),
+                        ("Real Vehicles Pack/levels.o6tail.part2", "/rvp/part2", part2),
+                        ("Real Vehicles Pack/pack-extras.zip", "/rvp/extras.zip", extras),
+                    ],
+                    runtime="vimodloader",
+                )
+            ]
+            catalog = load_doc(doc)
+            entry = catalog.find("real-vehicles-pack")
+            result = mb.install_entry(catalog, entry, self.target, self.ctx)
+            self.assertEqual(result.path, self.target / "real-vehicles-pack")
+            self.assertEqual(result.validated_with, "size+sha256")
+            base = result.path / "Real Vehicles Pack"
+            self.assertEqual((base / "levels.o6tail.part1").read_bytes(), part1)
+            self.assertEqual((base / "levels.o6tail.part2").read_bytes(), part2)
+            self.assertEqual((base / "pack-extras.zip").read_bytes(), extras)
+            self.assertEqual(
+                [p.name for p in self.target.iterdir()], ["real-vehicles-pack"]
+            )
+            self.assertTrue(mb._installed_state(entry, self.target))
+
+            (base / "levels.o6tail.part1").write_bytes(b"old")
+            (base / "stale.txt").write_text("x", encoding="utf-8")
+            self.assertFalse(mb._installed_state(entry, self.target))
+
+            result2 = mb.install_entry(catalog, entry, self.target, self.ctx)
+            self.assertEqual(result2.path, result.path)
+            self.assertEqual((base / "levels.o6tail.part1").read_bytes(), part1)
+            self.assertFalse((base / "stale.txt").exists())
+            self.assertEqual(
+                [p.name for p in self.target.iterdir()], ["real-vehicles-pack"]
+            )
+            self.assertTrue(mb._installed_state(entry, self.target))
+
+    def test_install_vehicle_pack_failure_keeps_previous(self) -> None:
+        part1 = b"one"
+        part2 = b"two"
+        calls = {"part2": 0}
+
+        def part2_route(handler: BaseHTTPRequestHandler) -> None:
+            calls["part2"] += 1
+            body = part2 if calls["part2"] == 1 else b"TWO"
+            handler.send_response(200)
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
+
+        items = [
+            ("Real Vehicles Pack/levels.o6tail.part1", "/rvp/part1", part1),
+            ("Real Vehicles Pack/levels.o6tail.part2", "/rvp/part2", part2),
+        ]
+        routes = {
+            "/rvp/part1": (200, {}, part1),
+            "/rvp/part2": part2_route,
+        }
+        with HttpsFixtureServer(routes) as server:
+            doc = base_doc(server.origin)
+            doc["mods"] = [
+                make_pack_entry(
+                    server.origin, "vehicles", items, runtime="vimodloader"
+                )
+            ]
+            catalog = load_doc(doc)
+            entry = catalog.find("vehicles")
+            result = mb.install_entry(catalog, entry, self.target, self.ctx)
+            (result.path / "extra").write_text("keep", encoding="utf-8")
+
+            with self.assertRaises(mb.VerificationError) as ctx:
+                mb.install_entry(catalog, entry, self.target, self.ctx)
+            self.assertIn("SHA-256", str(ctx.exception))
+            self.assertEqual(
+                (result.path / "Real Vehicles Pack/levels.o6tail.part1").read_bytes(),
+                part1,
+            )
+            self.assertTrue((result.path / "extra").exists())
+            self.assertEqual([p.name for p in self.target.iterdir()], ["vehicles"])
+
+            fresh = self.dir / "fresh"
+            with self.assertRaises(mb.VerificationError):
+                mb.install_entry(catalog, entry, fresh, self.ctx)
+            self.assertEqual(list(fresh.iterdir()), [])
+
     def test_install_rejects_bad_payloads(self) -> None:
         cases = [
             ("bad_decl", "decl", b'{"format":"rs-mod-decl/1"}', "rs-declvalidate"),
@@ -459,9 +857,12 @@ class BrowserInstallTests(unittest.TestCase):
                     self.assertIn(label, str(ctx.exception))
                     self.assert_clean_target()
 
-    def test_redirect_rejected(self) -> None:
+    def test_redirect_rules(self) -> None:
         data = decl_bytes()
-        routes = {"/mods/redir": (302, {"Location": "/mods/browser_decl.json"}, b"")}
+        routes = {
+            "/mods/redir": (302, {"Location": "/mods/browser_decl.json"}, b""),
+            "/mods/browser_decl.json": (200, {}, data),
+        }
         with HttpsFixtureServer(routes) as server:
             doc = base_doc(server.origin)
             doc["mods"] = [
@@ -470,12 +871,35 @@ class BrowserInstallTests(unittest.TestCase):
                 )
             ]
             catalog = load_doc(doc)
-            with self.assertRaises(mb.DownloadError) as ctx:
-                mb.install_entry(
-                    catalog, catalog.find("browser_decl"), self.target, self.ctx
-                )
-            self.assertIn("redirect", str(ctx.exception))
+            result = mb.install_entry(
+                catalog, catalog.find("browser_decl"), self.target, self.ctx
+            )
+            self.assertEqual(result.path, self.target / "browser_decl.json")
+            self.assertEqual(result.path.read_bytes(), data)
+            result.path.unlink()
             self.assert_clean_target()
+
+        cases = (
+            ("https://evil.example/mods/browser_decl.json", "non-allowlisted"),
+            ("http://127.0.0.1/mods/browser_decl.json", "non-HTTPS"),
+        )
+        for location, needle in cases:
+            routes = {"/mods/redir": (302, {"Location": location}, b"")}
+            with HttpsFixtureServer(routes) as server:
+                doc = base_doc(server.origin)
+                doc["mods"] = [
+                    make_entry(
+                        server.origin, "browser_decl", "decl", "/mods/redir", data
+                    )
+                ]
+                catalog = load_doc(doc)
+                with self.assertRaises(mb.DownloadError) as ctx:
+                    mb.install_entry(
+                        catalog, catalog.find("browser_decl"), self.target, self.ctx
+                    )
+                self.assertIn("redirect", str(ctx.exception))
+                self.assertIn(needle, str(ctx.exception))
+                self.assert_clean_target()
 
     def test_hash_size_and_404(self) -> None:
         data = decl_bytes()
@@ -658,6 +1082,74 @@ class BrowserInstallTests(unittest.TestCase):
                 capture_output=True, text=True, env=env,
             )
             self.assertEqual(p.returncode, 1)
+
+    def test_cli_list_directory_kinds_installed(self) -> None:
+        archive = make_zip({"plugin.dll": b"dll-bytes"})
+        part1 = b"one"
+        part2 = b"two"
+        routes = {
+            "/v.zip": (200, {}, archive),
+            "/p1": (200, {}, part1),
+            "/p2": (200, {}, part2),
+        }
+        with HttpsFixtureServer(routes) as server:
+            doc = base_doc(server.origin)
+            doc["mods"] = [
+                make_entry(
+                    server.origin, "pcmod", "vimod", "/v.zip", archive,
+                    runtime="vimodloader",
+                ),
+                make_pack_entry(
+                    server.origin,
+                    "rvp",
+                    [
+                        ("Real Vehicles Pack/levels.o6tail.part1", "/p1", part1),
+                        ("Real Vehicles Pack/levels.o6tail.part2", "/p2", part2),
+                    ],
+                    runtime="vimodloader",
+                    requires=["vise"],
+                ),
+            ]
+            catalog = load_doc(doc)
+            for mod_id in ("pcmod", "rvp"):
+                mb.install_entry(
+                    catalog, catalog.find(mod_id), self.target, self.ctx
+                )
+            catalog_path = write_catalog(self.dir, doc)
+            env = os.environ.copy()
+            env["SSL_CERT_FILE"] = str(CERT)
+            env.pop("SSL_CERT_DIR", None)
+
+            p = subprocess.run(
+                [
+                    sys.executable, str(TOOL), "list", str(catalog_path),
+                    "--target", str(self.target), "--json",
+                ],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            listing = json.loads(p.stdout)
+            self.assertTrue(all(row["installed"] for row in listing["mods"]))
+            by_id = {row["id"]: row for row in listing["mods"]}
+            self.assertEqual(by_id["pcmod"]["kind"], "vimod")
+            self.assertEqual(by_id["pcmod"]["runtime"], "vimodloader")
+            self.assertEqual(by_id["pcmod"]["filename"], "pcmod.zip")
+            self.assertEqual(by_id["rvp"]["kind"], "vehicle_pack")
+            self.assertEqual(by_id["rvp"]["requires"], ["vise"])
+            self.assertEqual(len(by_id["rvp"]["files"]), 2)
+            self.assertEqual(by_id["rvp"]["size"], len(part1) + len(part2))
+
+            p = subprocess.run(
+                [
+                    sys.executable, str(TOOL), "validate", str(catalog_path),
+                    "--json",
+                ],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            report = json.loads(p.stdout)
+            self.assertEqual(report["schema"], "rs-modbrowser-catalog/2")
+            self.assertEqual(report["max_package_bytes"], mb.MAX_PACKAGE_BYTES)
 
 
 if __name__ == "__main__":

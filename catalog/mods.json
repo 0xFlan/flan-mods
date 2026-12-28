@@ -1,0 +1,114 @@
+{
+  "schema": "rs-modbrowser-catalog/2",
+  "allowed_origins": [
+    "https://github.com",
+    "https://release-assets.githubusercontent.com",
+    "https://git.gtahub.st",
+    "https://lucia.st"
+  ],
+  "limits": {
+    "max_download_bytes": 4294967296,
+    "max_package_bytes": 4294967296,
+    "timeout_seconds": 300,
+    "max_entries": 64
+  },
+  "mods": [
+    {
+      "id": "kerosene",
+      "name": "Kerosene",
+      "version": "0.15.0-alpha",
+      "author": "ACDevkit",
+      "summary": "MIT. PC menu mod packaged for VIModLoader (upstream tested 0.14.5-alpha; 0.15.0-alpha untested).",
+      "kind": "vimod",
+      "runtime": "vimodloader",
+      "url": "https://github.com/ACDevkit/Kerosene/releases/download/v0.15.0-alpha/Kerosene-0.15.0-alpha-victory-darner.zip",
+      "size": 11064710,
+      "sha256": "81c969857d45c5081376b77d2fdc1965701e415bd3a9864126dd71951efe7224",
+      "source_page": "https://github.com/ACDevkit/Kerosene/releases/tag/v0.15.0-alpha"
+    },
+    {
+      "id": "homestead",
+      "name": "Homestead",
+      "version": "0.5.3",
+      "author": "seven",
+      "summary": "Link-only licence; first-party release only. PC home mod for VIModLoader (upstream tested 0.3.1).",
+      "kind": "vimod",
+      "runtime": "vimodloader",
+      "url": "https://git.gtahub.st/seven/homestead/releases/download/v0.5.3/Homestead-0.5.3.zip",
+      "size": 99134086,
+      "sha256": "10facecc05df94f16dda8bce310265208e295589c8031746fdf85bb034e54ba4",
+      "source_page": "https://git.gtahub.st/seven/homestead/releases/tag/v0.5.3"
+    },
+    {
+      "id": "real-vehicles-pack",
+      "name": "Real Vehicles Pack",
+      "version": "1.0.0-wip",
+      "author": "Politohh",
+      "summary": "157-vehicle PC pack. VIModLoader converts its models on the PS5; no licence declared.",
+      "kind": "vehicle_pack",
+      "runtime": "vimodloader",
+      "files": [
+        {
+          "name": "Real Vehicles Pack/levels.o6tail.part1",
+          "url": "https://github.com/Politohh/gta6-real-vehicles-pack/releases/download/v1.0.0-wip/levels.o6tail.part1",
+          "size": 1790623080,
+          "sha256": "852e4857cc4b3e60cc366b01dda606d5c17666e8ed3079c587af1bef0970653a"
+        },
+        {
+          "name": "Real Vehicles Pack/levels.o6tail.part2",
+          "url": "https://github.com/Politohh/gta6-real-vehicles-pack/releases/download/v1.0.0-wip/levels.o6tail.part2",
+          "size": 1790623080,
+          "sha256": "edcf6a5b56037d62e33d402005ca5572ba1c914ed86aca123b5851c8966619a8"
+        },
+        {
+          "name": "Real Vehicles Pack/pack-extras.zip",
+          "url": "https://github.com/Politohh/gta6-real-vehicles-pack/releases/download/v1.0.0-wip/pack-extras.zip",
+          "size": 128973936,
+          "sha256": "edc24d148e3fe94e4ded4d342ab831c5e22de7dc30016b6b9e344034c1a59424"
+        }
+      ],
+      "source_page": "https://github.com/Politohh/gta6-real-vehicles-pack/releases/tag/v1.0.0-wip"
+    },
+    {
+      "id": "fight-club-vi",
+      "name": "Fight Club VI",
+      "version": "0.6.0-beta",
+      "author": "eyedeuh",
+      "summary": "PC fight mod for VIModLoader (upstream tested 0.3.13-beta). No licence declared.",
+      "kind": "vimod",
+      "runtime": "vimodloader",
+      "url": "https://github.com/eyedeuh/Fight-Club-VI/releases/download/0.6.0-beta/FightClub-VI-0.6.0-beta.zip",
+      "size": 5879230,
+      "sha256": "3fd2367e61fcdf6105b40c746c349d84d84276a60d6ec59868a6eea5ce13bbdb",
+      "source_page": "https://github.com/eyedeuh/Fight-Club-VI/releases/tag/0.6.0-beta"
+    },
+    {
+      "id": "supergta",
+      "name": "SuperGTA",
+      "version": "1.2.13",
+      "author": "iDannyMZ",
+      "summary": "Needs VISE (vise-luau.asi). VIModLoader tested 1.2.11; 1.2.13 untested. No licence file found.",
+      "kind": "vimod",
+      "runtime": "vimodloader",
+      "requires": ["vise"],
+      "url": "https://github.com/iDannyMZ/SuperGTA/releases/download/v1.2.13/SuperGTA-v1.2.13-by-DannyMZ-without-VISE.zip",
+      "size": 12089200,
+      "sha256": "a1f3694a8ddcd9c99aa58c5228c594d3c5dd7f97e7a3b052cb1cf473d38d7092",
+      "source_page": "https://github.com/iDannyMZ/SuperGTA/releases/tag/v1.2.13"
+    },
+    {
+      "id": "vi-emotes",
+      "name": "VI Emotes",
+      "version": "1.2.1",
+      "author": "skicarver522",
+      "summary": "Needs VISE (vise-luau.asi). VIModLoader tested 1.2.1; current 2.0.x untested.",
+      "kind": "vimod",
+      "runtime": "vimodloader",
+      "requires": ["vise"],
+      "url": "https://github.com/skicarver522/VI-Emotes/releases/download/v1.2.1/VI-Emotes-v1.2.1.zip",
+      "size": 547231898,
+      "sha256": "4141b67f0c73a31d62f3fa47cf11ab55e0179df65adbf4ccf131b47525671a68",
+      "source_page": "https://github.com/skicarver522/VI-Emotes/releases/tag/v1.2.1"
+    }
+  ]
+}

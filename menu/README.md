@@ -94,14 +94,18 @@ Display rules checked by tests:
 ## Mod browser (host mock only)
 
 The `Browse mods` action opens a full-screen 960x540 browser with a header,
-filter bar (`ALL`, `INSTALLED`, `AVAILABLE`, `UNSUPPORTED`), scrollable
-catalog, detail panel, install/update/remove simulation, progress/error/empty
-states and footer controls. UP/DOWN moves, LEFT/RIGHT changes filter (same
+filter bar (`ALL`, `INSTALLED`, `AVAILABLE`, `UPDATES`), scrollable catalog,
+detail panel, install/update/remove simulation, progress/error/empty states
+and footer controls. Every catalog mod is installable; there is no
+unsupported state or filter. UP/DOWN moves, LEFT/RIGHT changes filter (same
 as L1/R1 inside the browser), ACCEPT opens details or runs the action, BACK
 returns from details then closes the browser to the Mods page. Safe mode
-blocks installs. The catalog is a local JSON sample; there is no network or
-file I/O in the mock. See `docs/MOD-BROWSER-PLAN.md` for the listing sources
-and the separate host-side installer (`tools/modbrowser/`).
+blocks installs. The detail panel shows `RUNTIME` and, when set, `NEEDS`.
+The sample lists Kerosene and Homestead as VIModLoader mods and Real
+Vehicles Pack as a vehicle pack that VIModLoader converts on PS5. The catalog
+is a local JSON sample; there is no network or file I/O in the mock. See
+`docs/MOD-BROWSER-PLAN.md` for the listing sources and the separate
+host-side installer (`tools/modbrowser/`).
 
 ## What this verifies
 

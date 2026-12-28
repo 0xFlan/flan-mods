@@ -86,8 +86,8 @@ C_OFF = "#94A3B8"
 C_ACTION = "#F59E0B"
 C_VALUE = "#E2E8F0"
 
-BROWSER_FILTERS: tuple[str, ...] = ("ALL", "INSTALLED", "AVAILABLE", "UNSUPPORTED")
-BROWSER_STATES: tuple[str, ...] = ("available", "installed", "update", "unsupported")
+BROWSER_FILTERS: tuple[str, ...] = ("ALL", "INSTALLED", "AVAILABLE", "UPDATES")
+BROWSER_STATES: tuple[str, ...] = ("available", "installed", "update")
 BROWSER_MODE_LIST = "list"
 BROWSER_MODE_DETAIL = "detail"
 
@@ -612,6 +612,8 @@ class ModCatalogEntry:
     summary: str = ""
     source: str = ""
     installed_version: str = ""
+    runtime: str = "rs-loader"
+    requires: str = ""
 
     def __post_init__(self) -> None:
         if not self.id or not self.name or not self.kind:
@@ -620,6 +622,8 @@ class ModCatalogEntry:
             raise ValueError(f"unknown catalog state: {self.state!r}")
         if self.size_bytes < 0:
             raise ValueError("catalog size_bytes must be >= 0")
+        if not self.runtime:
+            raise ValueError("catalog runtime must not be empty")
 
     @property
     def state_label(self) -> str:
@@ -627,7 +631,6 @@ class ModCatalogEntry:
             "available": "AVAILABLE",
             "installed": "INSTALLED",
             "update": "UPDATE",
-            "unsupported": "UNSUPPORTED",
         }[self.state]
 
     @property
@@ -636,7 +639,6 @@ class ModCatalogEntry:
             "available": "INSTALL",
             "installed": "REMOVE",
             "update": "UPDATE",
-            "unsupported": "UNSUPPORTED",
         }[self.state]
 
 
@@ -655,34 +657,35 @@ def default_mod_catalog() -> list[ModCatalogEntry]:
     return [
         ModCatalogEntry(
             id="kerosene", name="Kerosene", author="ACDevkit",
-            version="0.15.0-alpha", kind="pcm", size_bytes=26818923,
-            state="available",
-            summary="MIT. PC menu mod; local .pcm needs the console runtime.",
+            version="0.15.0-alpha", kind="vimod", size_bytes=11064710,
+            state="available", runtime="vimodloader",
+            summary="MIT. PC menu mod; runs on the VIModLoader runtime (upstream tested 0.14.5-alpha).",
             source="github:ACDevkit/Kerosene",
         ),
         ModCatalogEntry(
             id="homestead", name="Homestead", author="seven", version="0.5.3",
-            kind="pcm", size_bytes=99295435, state="available",
-            summary="Link-only licence. PC home mod; local .pcm needs the console runtime.",
+            kind="vimod", size_bytes=99134086, state="available",
+            runtime="vimodloader",
+            summary="Link-only licence. PC home mod; runs on the VIModLoader runtime.",
             source="gtahub:seven/homestead",
         ),
         ModCatalogEntry(
             id="real-vehicles-pack", name="Real Vehicles Pack", author="Politohh",
             version="1.0.0-wip", kind="vehicle_pack", size_bytes=3710220096,
-            state="unsupported",
-            summary="No licence. PC Xbox archive overlay; needs a PS5 repack.",
+            state="available", runtime="vimodloader",
+            summary="No licence. Auto-converted by VIModLoader on PS5.",
             source="github:Politohh/gta6-real-vehicles-pack",
         ),
         ModCatalogEntry(
             id="demo-trainer", name="Demo Trainer", author="Flan", version="1.0.0",
-            kind="decl", size_bytes=2048, state="installed",
+            kind="decl", size_bytes=2048, state="installed", runtime="rs-loader",
             installed_version="1.0.0", summary="Declarative JSON mod sample.",
             source="local:examples/mods/demo_trainer.json",
         ),
         ModCatalogEntry(
             id="sample-decl-patch", name="Sample Decl Patch", author="Community",
             version="1.1.0", kind="decl", size_bytes=4096, state="update",
-            installed_version="1.0.0",
+            runtime="rs-loader", installed_version="1.0.0",
             summary="Sample update entry for the mock browser.",
             source="sample://decl-patch",
         ),
@@ -714,6 +717,8 @@ def load_mod_catalog(path: str | Path) -> list[ModCatalogEntry]:
                 summary=str(item.get("summary", "")),
                 source=str(item.get("source", "")),
                 installed_version=str(item.get("installed_version", "")),
+                runtime=str(item.get("runtime", "rs-loader")),
+                requires=str(item.get("requires", "")),
             )
         )
     if len({e.id for e in entries}) != len(entries):
@@ -783,7 +788,7 @@ class RSMenuMock:
             return [e for e in entries if e.state in ("installed", "update")]
         if name == "AVAILABLE":
             return [e for e in entries if e.state == "available"]
-        return [e for e in entries if e.state == "unsupported"]
+        return [e for e in entries if e.state == "update"]
 
     def browser_selected_entry(self) -> ModCatalogEntry | None:
         entries = self.browser_filtered_catalog()
@@ -814,11 +819,6 @@ class RSMenuMock:
             self.browser.progress = None
             self.browser.status = ""
             return True, "browser:blocked:safe-mode"
-        if entry.state == "unsupported":
-            self.browser.error = f"{entry.kind} mods are not supported yet"
-            self.browser.progress = None
-            self.browser.status = ""
-            return True, f"browser:unsupported:{entry.id}"
         if entry.state == "available":
             entry.state = "installed"
             entry.installed_version = entry.version
@@ -1568,7 +1568,6 @@ def _browser_state_color(state: str) -> str:
         "available": C_ACCENT_LIGHT,
         "installed": C_ON,
         "update": C_ACTION,
-        "unsupported": C_SAFE_BORDER,
     }.get(state, C_MUTED)
 
 
@@ -1671,32 +1670,34 @@ def render_mod_browser(mock: RSMenuMock) -> Canvas:
         version_line = f"VERSION: {selected.version}"
         if selected.installed_version:
             version_line += f" (INSTALLED {selected.installed_version})"
-        fields = (
+        field_lines = [
             f"AUTHOR: {selected.author}",
             version_line,
             f"KIND: {selected.kind}",
             f"SIZE: {format_size(selected.size_bytes)}",
             f"STATE: {selected.state_label}",
-            f"SOURCE: {selected.source or 'LOCAL'}",
-        )
+            f"RUNTIME: {selected.runtime}",
+        ]
+        if selected.requires:
+            field_lines.append(f"NEEDS: {selected.requires}")
+        field_lines.append(f"SOURCE: {selected.source or 'LOCAL'}")
+        button_x, button_y, button_w, button_h = detail_x + 14, detail_y + detail_h - 46, detail_w - 28, 34
         fy = detail_y + 68
-        for line in fields:
+        for line in field_lines:
             cv.text(inner_x, fy, line, C_VALUE, 2, max_width=inner_w)
-            fy += 22
+            fy += 18
         if selected.summary:
-            sy = detail_y + 204
-            for line in _wrap_text(selected.summary, 2, inner_w, 3):
+            sy = fy + 2
+            max_summary_lines = max(1, min(3, (button_y - 4 - sy) // 18))
+            for line in _wrap_text(selected.summary, 2, inner_w, max_summary_lines):
                 cv.text(inner_x, sy, line, C_MUTED, 2, max_width=inner_w)
                 sy += 18
         if selected.state == "available":
             action_color, text_color = C_TAB_ON, C_TEXT
         elif selected.state == "update":
             action_color, text_color = C_ACTION, C_BG
-        elif selected.state == "installed":
-            action_color, text_color = C_PHASE_A, C_TEXT
         else:
-            action_color, text_color = C_PAID_OFF, C_MUTED
-        button_x, button_y, button_w, button_h = detail_x + 14, detail_y + detail_h - 46, detail_w - 28, 34
+            action_color, text_color = C_PHASE_A, C_TEXT
         cv.fill_rect(button_x, button_y, button_w, button_h, action_color)
         cv.outline_rect(button_x, button_y, button_w, button_h, 2, C_SELECT_BORDER if browser.mode == BROWSER_MODE_DETAIL else C_BORDER)
         button_text = (

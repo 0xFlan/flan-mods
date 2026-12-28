@@ -5,10 +5,11 @@
       "name": "Kerosene",
       "author": "ACDevkit",
       "version": "0.15.0-alpha",
-      "kind": "pcm",
-      "size_bytes": 26818923,
+      "kind": "vimod",
+      "size_bytes": 11064710,
       "state": "available",
-      "summary": "MIT. PC menu mod; local .pcm needs the console runtime.",
+      "runtime": "vimodloader",
+      "summary": "MIT. PC menu mod; runs on the VIModLoader runtime (upstream tested 0.14.5-alpha).",
       "source": "github:ACDevkit/Kerosene"
     },
     {
@@ -16,10 +17,11 @@
       "name": "Homestead",
       "author": "seven",
       "version": "0.5.3",
-      "kind": "pcm",
-      "size_bytes": 99295435,
+      "kind": "vimod",
+      "size_bytes": 99134086,
       "state": "available",
-      "summary": "Link-only licence. PC home mod; local .pcm needs the console runtime.",
+      "runtime": "vimodloader",
+      "summary": "Link-only licence. PC home mod; runs on the VIModLoader runtime.",
       "source": "gtahub:seven/homestead"
     },
     {
@@ -29,8 +31,9 @@
       "version": "1.0.0-wip",
       "kind": "vehicle_pack",
       "size_bytes": 3710220096,
-      "state": "unsupported",
-      "summary": "No licence. PC Xbox archive overlay; needs a PS5 repack.",
+      "state": "available",
+      "runtime": "vimodloader",
+      "summary": "No licence. Auto-converted by VIModLoader on PS5.",
       "source": "github:Politohh/gta6-real-vehicles-pack"
     },
     {
@@ -41,6 +44,7 @@
       "kind": "decl",
       "size_bytes": 2048,
       "state": "installed",
+      "runtime": "rs-loader",
       "installed_version": "1.0.0",
       "summary": "Declarative JSON mod sample.",
       "source": "local:examples/mods/demo_trainer.json"
@@ -53,6 +57,7 @@
       "kind": "decl",
       "size_bytes": 4096,
       "state": "update",
+      "runtime": "rs-loader",
       "installed_version": "1.0.0",
       "summary": "Sample update entry for the mock browser.",
       "source": "sample://decl-patch"

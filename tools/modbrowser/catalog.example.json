@@ -1,10 +1,11 @@
 {
-  "schema": "rs-modbrowser-catalog/1",
+  "schema": "rs-modbrowser-catalog/2",
   "allowed_origins": [
     "https://example.com"
   ],
   "limits": {
     "max_download_bytes": 536870912,
+    "max_package_bytes": 4294967296,
     "timeout_seconds": 60,
     "max_entries": 64
   },
@@ -16,10 +17,71 @@
       "author": "RetailStack",
       "summary": "Example declarative mod entry for the mod browser catalog.",
       "kind": "decl",
+      "runtime": "rs-loader",
       "url": "https://example.com/mods/demo_trainer.json",
       "size": 1766,
       "sha256": "c4e40ce9b1c3d309eb4b1c37f20579b9b77899a6fbedd30610afeea54b1291bc",
       "source_page": "https://example.com/mods/demo_trainer"
+    },
+    {
+      "id": "demo_pcm",
+      "name": "Demo PCM",
+      "version": "1.0.0",
+      "author": "RetailStack",
+      "summary": "Example converted PC mod package.",
+      "kind": "pcm",
+      "runtime": "rs-loader",
+      "url": "https://example.com/mods/demo_pcm.pcm",
+      "size": 4096,
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "id": "demo_rsmod",
+      "name": "Demo RSMod",
+      "version": "1.0.0",
+      "author": "RetailStack",
+      "summary": "Example signed mod package.",
+      "kind": "rsmod",
+      "runtime": "rs-loader",
+      "url": "https://example.com/mods/demo_rsmod.rsmod",
+      "size": 8192,
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "id": "demo_vimod",
+      "name": "Demo PC Mod",
+      "version": "1.0.0",
+      "author": "Example Author",
+      "summary": "Example PC mod archive for the VIModLoader backend.",
+      "kind": "vimod",
+      "runtime": "vimodloader",
+      "url": "https://example.com/mods/demo_vimod.zip",
+      "size": 2048,
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    {
+      "id": "demo_vehicle_pack",
+      "name": "Demo Vehicle Pack",
+      "version": "1.0.0-wip",
+      "author": "Example Author",
+      "summary": "Example multi-file vehicle model pack for VIModLoader.",
+      "kind": "vehicle_pack",
+      "runtime": "vimodloader",
+      "files": [
+        {
+          "name": "Real Vehicles Pack/levels.o6tail.part1",
+          "url": "https://example.com/mods/levels.o6tail.part1",
+          "size": 268435456,
+          "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+        },
+        {
+          "name": "Real Vehicles Pack/pack-extras.zip",
+          "url": "https://example.com/mods/pack-extras.zip",
+          "size": 128973936,
+          "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+        }
+      ],
+      "source_page": "https://example.com/mods/demo_vehicle_pack"
     }
   ]
 }

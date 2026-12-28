@@ -142,8 +142,9 @@ actions exists in this repo.**
   API.
 - Live-XO `mprotect(7/5)`, DMAP reads while XO is active, patched kstuff,
   runtime reads of hypervisor-enforced XO kernel pages.
-- New cars/maps/new archives (L2/L3, P1b, P2) in v1.0; those stay
-  research only.
+- Direct new cars/maps/new archives edits (L2/L3, P1b, P2) stay research
+  only. Real Vehicles Pack and PC mods use the VIModLoader backend route in
+  `docs/ALL-MODS-SUPPORT.md`; other generic archive mods remain research.
 - Any claim of zero panic risk for kernel-adjacent console steps.
 
 ## 6. Vertical slice that defines "it works" for v0.2/v0.3

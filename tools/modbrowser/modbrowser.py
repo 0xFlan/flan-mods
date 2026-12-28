@@ -2,9 +2,10 @@
 """Host-side catalog loader, verifier and atomic installer for mod listings.
 
 This tool runs on the computer only. It never executes downloaded mod code.
-It downloads a listed payload over HTTPS without redirects, checks its exact
-size and SHA-256, runs the offline format validator, then atomically replaces
-a flat file in a chosen local staging directory.
+It downloads a listed payload over HTTPS, follows redirects only to other
+allowlisted HTTPS origins, checks its exact size and SHA-256, runs the
+offline format validator, then atomically installs into a local staging
+directory.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import ssl
 import subprocess
 import sys
@@ -21,24 +23,32 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "rs-modbrowser-catalog/1"
+SCHEMA = "rs-modbrowser-catalog/2"
 MAX_CATALOG_BYTES = 512 * 1024
 MAX_ORIGINS = 16
 MAX_ENTRIES = 256
 MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024 * 1024
+MAX_PACKAGE_BYTES = MAX_DOWNLOAD_BYTES
 MAX_TIMEOUT_SECONDS = 300
 MAX_URL_LENGTH = 2048
 MAX_NAME = 80
 MAX_VERSION = 32
 MAX_AUTHOR = 64
 MAX_SUMMARY = 240
+MAX_RUNTIME = 32
+MAX_REQUIRES = 8
+MAX_REQUIREMENT = 32
+MAX_PACK_FILE_NAME = 255
+MAX_PACK_FILES = 64
 CHUNK_SIZE = 64 * 1024
 VALIDATOR_TIMEOUT = 120
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
+TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,31}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SIGNATURE_RE = re.compile(r"^[0-9a-f]{128}$")
 RESERVED_NAMES = {
@@ -46,12 +56,17 @@ RESERVED_NAMES = {
     *(f"com{i}" for i in range(1, 10)),
     *(f"lpt{i}" for i in range(1, 10)),
 }
-KIND_EXT = {"decl": ".json", "pcm": ".pcm", "rsmod": ".rsmod"}
-ENTRY_REQUIRED = {
-    "id", "name", "version", "author", "summary", "kind", "url", "size",
-    "sha256",
-}
-ENTRY_OPTIONAL = {"signature", "source_page"}
+VALID_KINDS = frozenset({"decl", "pcm", "rsmod", "vimod", "vehicle_pack"})
+SINGLE_KINDS = frozenset({"decl", "pcm", "rsmod", "vimod"})
+DIRECTORY_KINDS = frozenset({"vimod", "vehicle_pack"})
+KIND_EXT = {"decl": ".json", "pcm": ".pcm", "rsmod": ".rsmod", "vimod": ".zip"}
+COMMON_REQUIRED = {"id", "name", "version", "author", "summary", "kind"}
+COMMON_OPTIONAL = {"signature", "source_page", "runtime", "requires"}
+SINGLE_REQUIRED = COMMON_REQUIRED | {"url", "size", "sha256"}
+SINGLE_OPTIONAL = COMMON_OPTIONAL
+PACK_REQUIRED = COMMON_REQUIRED | {"files"}
+PACK_OPTIONAL = COMMON_OPTIONAL
+PACK_FILE_REQUIRED = {"name", "url", "size", "sha256"}
 CATALOG_KEYS = {"schema", "allowed_origins", "limits", "mods"}
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -88,6 +103,22 @@ class LocalIoError(ModBrowserError):
 
 
 @dataclass(frozen=True)
+class PackFile:
+    name: str
+    url: str
+    size: int
+    sha256: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "url": self.url,
+            "size": self.size,
+            "sha256": self.sha256,
+        }
+
+
+@dataclass(frozen=True)
 class ModEntry:
     id: str
     name: str
@@ -95,21 +126,57 @@ class ModEntry:
     author: str
     summary: str
     kind: str
-    url: str
-    size: int
-    sha256: str
+    url: str | None = None
+    size: int = 0
+    sha256: str | None = None
+    files: tuple[PackFile, ...] = ()
+    runtime: str | None = None
+    requires: tuple[str, ...] = ()
     signature: str | None = None
     source_page: str | None = None
 
     @property
     def filename(self) -> str:
+        if self.kind == "vehicle_pack":
+            return self.id
         return f"{self.id}{KIND_EXT[self.kind]}"
+
+    @property
+    def total_size(self) -> int:
+        if self.kind == "vehicle_pack":
+            return sum(item.size for item in self.files)
+        return self.size
+
+    def listing_dict(self) -> dict[str, Any]:
+        item: dict[str, Any] = {
+            "id": self.id,
+            "name": self.name,
+            "version": self.version,
+            "author": self.author,
+            "summary": self.summary,
+            "kind": self.kind,
+            "size": self.total_size,
+            "runtime": self.runtime,
+            "requires": list(self.requires),
+            "signature": self.signature,
+            "source_page": self.source_page,
+            "filename": self.filename,
+        }
+        if self.kind == "vehicle_pack":
+            item["url"] = None
+            item["sha256"] = None
+            item["files"] = [f.as_dict() for f in self.files]
+        else:
+            item["url"] = self.url
+            item["sha256"] = self.sha256
+        return item
 
 
 @dataclass(frozen=True)
 class Catalog:
     origins: tuple[str, ...]
     max_download_bytes: int
+    max_package_bytes: int
     timeout_seconds: int
     max_entries: int
     entries: tuple[ModEntry, ...]
@@ -121,23 +188,7 @@ class Catalog:
         raise CatalogError(f"unknown mod id: {mod_id}")
 
     def as_listing(self) -> list[dict[str, Any]]:
-        return [
-            {
-                "id": e.id,
-                "name": e.name,
-                "version": e.version,
-                "author": e.author,
-                "summary": e.summary,
-                "kind": e.kind,
-                "url": e.url,
-                "size": e.size,
-                "sha256": e.sha256,
-                "signature": e.signature,
-                "source_page": e.source_page,
-                "filename": e.filename,
-            }
-            for e in self.entries
-        ]
+        return [entry.listing_dict() for entry in self.entries]
 
 
 @dataclass(frozen=True)
@@ -152,8 +203,10 @@ class InstallResult:
             "id": self.entry.id,
             "kind": self.entry.kind,
             "path": str(self.path),
-            "size": self.entry.size,
+            "size": self.entry.total_size,
             "sha256": self.entry.sha256,
+            "runtime": self.entry.runtime,
+            "files": len(self.entry.files),
             "validated_with": self.validated_with,
         }
 
@@ -215,14 +268,51 @@ def _validate_origin(value: Any, where: str) -> str:
     return _origin_parts(parts)
 
 
+def _validate_token(value: Any, where: str, max_len: int) -> str:
+    token = _check_text(value, where, max_len)
+    if not TOKEN_RE.fullmatch(token):
+        raise CatalogError(f"{where}: invalid token")
+    return token
+
+
+def _validate_pack_name(value: Any, where: str) -> str:
+    name = _check_text(value, where, MAX_PACK_FILE_NAME)
+    if name.startswith("/") or name.endswith("/") or "\\" in name or ":" in name:
+        raise CatalogError(f"{where}: unsafe relative path")
+    for part in name.split("/"):
+        if part in ("", ".", ".."):
+            raise CatalogError(f"{where}: unsafe relative path")
+        if part != part.rstrip(" ."):
+            raise CatalogError(f"{where}: unsafe relative path")
+        if part.split(".", 1)[0].lower() in RESERVED_NAMES:
+            raise CatalogError(f"{where}: reserved device name")
+    return name
+
+
 def _validate_entry(
-    raw: Any, where: str, origins: frozenset[str], max_size: int
+    raw: Any,
+    where: str,
+    origins: frozenset[str],
+    max_size: int,
+    max_package: int,
 ) -> ModEntry:
     if not isinstance(raw, dict):
         raise CatalogError(f"{where}: object expected")
     keys = set(raw)
-    missing = ENTRY_REQUIRED - keys
-    extra = keys - ENTRY_REQUIRED - ENTRY_OPTIONAL
+    common_missing = COMMON_REQUIRED - keys
+    if common_missing:
+        raise CatalogError(f"{where}: missing field {sorted(common_missing)[0]}")
+    kind = raw["kind"]
+    if not isinstance(kind, str) or kind not in VALID_KINDS:
+        raise CatalogError(
+            f"{where}.kind: expected decl, pcm, rsmod, vimod or vehicle_pack"
+        )
+    if kind == "vehicle_pack":
+        required, optional = PACK_REQUIRED, PACK_OPTIONAL
+    else:
+        required, optional = SINGLE_REQUIRED, SINGLE_OPTIONAL
+    missing = required - keys
+    extra = keys - required - optional
     if missing:
         raise CatalogError(f"{where}: missing field {sorted(missing)[0]}")
     if extra:
@@ -235,22 +325,32 @@ def _validate_entry(
     version = _check_text(raw["version"], f"{where}.version", MAX_VERSION)
     author = _check_text(raw["author"], f"{where}.author", MAX_AUTHOR)
     summary = _check_text(raw["summary"], f"{where}.summary", MAX_SUMMARY)
-    kind = raw["kind"]
-    if not isinstance(kind, str) or kind not in KIND_EXT:
-        raise CatalogError(f"{where}.kind: expected decl, pcm or rsmod")
 
-    url, parts = _parse_https_url(raw["url"], f"{where}.url")
-    origin = _origin_parts(parts)
-    if origin not in origins:
-        raise CatalogError(f"{where}.url: origin is not allowlisted: {origin}")
+    runtime = None
+    if "runtime" in raw:
+        runtime = _validate_token(raw["runtime"], f"{where}.runtime", MAX_RUNTIME)
 
-    size = raw["size"]
-    if not _is_int(size) or not (1 <= size <= max_size):
-        raise CatalogError(f"{where}.size: integer in 1..{max_size} expected")
-
-    sha256 = raw["sha256"]
-    if not isinstance(sha256, str) or not SHA256_RE.fullmatch(sha256):
-        raise CatalogError(f"{where}.sha256: 64 lowercase hex digits expected")
+    requires: list[str] = []
+    if "requires" in raw:
+        raw_requires = raw["requires"]
+        if (
+            not isinstance(raw_requires, list)
+            or len(raw_requires) > MAX_REQUIRES
+        ):
+            raise CatalogError(
+                f"{where}.requires: array of at most {MAX_REQUIRES} tokens expected"
+            )
+        seen_requirements: set[str] = set()
+        for i, token in enumerate(raw_requires):
+            requirement = _validate_token(
+                token, f"{where}.requires[{i}]", MAX_REQUIREMENT
+            )
+            if requirement in seen_requirements:
+                raise CatalogError(
+                    f"{where}.requires[{i}]: duplicate requirement"
+                )
+            seen_requirements.add(requirement)
+            requires.append(requirement)
 
     signature = None
     if "signature" in raw:
@@ -266,6 +366,111 @@ def _validate_entry(
             raw["source_page"], f"{where}.source_page"
         )
 
+    if kind == "vehicle_pack":
+        raw_files = raw["files"]
+        if not isinstance(raw_files, list) or not (
+            1 <= len(raw_files) <= MAX_PACK_FILES
+        ):
+            raise CatalogError(
+                f"{where}.files: array of 1..{MAX_PACK_FILES} files expected"
+            )
+        files: list[PackFile] = []
+        folded_names: set[str] = set()
+        total = 0
+        for i, raw_file in enumerate(raw_files):
+            file_where = f"{where}.files[{i}]"
+            if not isinstance(raw_file, dict):
+                raise CatalogError(f"{file_where}: object expected")
+            file_keys = set(raw_file)
+            file_missing = PACK_FILE_REQUIRED - file_keys
+            file_extra = file_keys - PACK_FILE_REQUIRED
+            if file_missing:
+                raise CatalogError(
+                    f"{file_where}: missing field {sorted(file_missing)[0]}"
+                )
+            if file_extra:
+                raise CatalogError(
+                    f"{file_where}: unknown field {sorted(file_extra)[0]}"
+                )
+            file_name = _validate_pack_name(
+                raw_file["name"], f"{file_where}.name"
+            )
+            folded = file_name.lower()
+            if folded in folded_names:
+                raise CatalogError(
+                    f"{file_where}.name: duplicate file name {file_name!r}"
+                )
+            folded_names.add(folded)
+            file_url, file_parts = _parse_https_url(
+                raw_file["url"], f"{file_where}.url"
+            )
+            file_origin = _origin_parts(file_parts)
+            if file_origin not in origins:
+                raise CatalogError(
+                    f"{file_where}.url: origin is not allowlisted: {file_origin}"
+                )
+            file_size = raw_file["size"]
+            if not _is_int(file_size) or not (1 <= file_size <= max_size):
+                raise CatalogError(
+                    f"{file_where}.size: integer in 1..{max_size} expected"
+                )
+            file_sha = raw_file["sha256"]
+            if not isinstance(file_sha, str) or not SHA256_RE.fullmatch(file_sha):
+                raise CatalogError(
+                    f"{file_where}.sha256: 64 lowercase hex digits expected"
+                )
+            total += file_size
+            files.append(
+                PackFile(
+                    name=file_name,
+                    url=file_url,
+                    size=file_size,
+                    sha256=file_sha,
+                )
+            )
+        for folded in sorted(folded_names):
+            parts = folded.split("/")
+            for cut in range(1, len(parts)):
+                prefix = "/".join(parts[:cut])
+                if prefix in folded_names:
+                    raise CatalogError(
+                        f"{where}.files: file name conflicts with directory {prefix!r}"
+                    )
+        if total > max_package:
+            raise CatalogError(
+                f"{where}.files: total size {total} exceeds max_package_bytes {max_package}"
+            )
+        return ModEntry(
+            id=mod_id,
+            name=name,
+            version=version,
+            author=author,
+            summary=summary,
+            kind=kind,
+            files=tuple(files),
+            runtime=runtime,
+            requires=tuple(requires),
+            signature=signature,
+            source_page=source_page,
+        )
+
+    url, parts = _parse_https_url(raw["url"], f"{where}.url")
+    origin = _origin_parts(parts)
+    if origin not in origins:
+        raise CatalogError(f"{where}.url: origin is not allowlisted: {origin}")
+
+    size = raw["size"]
+    if not _is_int(size) or not (1 <= size <= max_size):
+        raise CatalogError(f"{where}.size: integer in 1..{max_size} expected")
+    if size > max_package:
+        raise CatalogError(
+            f"{where}.size: size {size} exceeds max_package_bytes {max_package}"
+        )
+
+    sha256 = raw["sha256"]
+    if not isinstance(sha256, str) or not SHA256_RE.fullmatch(sha256):
+        raise CatalogError(f"{where}.sha256: 64 lowercase hex digits expected")
+
     return ModEntry(
         id=mod_id,
         name=name,
@@ -276,6 +481,8 @@ def _validate_entry(
         url=url,
         size=size,
         sha256=sha256,
+        runtime=runtime,
+        requires=tuple(requires),
         signature=signature,
         source_page=source_page,
     )
@@ -313,7 +520,10 @@ def validate_catalog_document(doc: Any) -> Catalog:
     limits = doc["limits"]
     if not isinstance(limits, dict):
         raise CatalogError("catalog.limits: object expected")
-    allowed_limit_keys = {"max_download_bytes", "timeout_seconds", "max_entries"}
+    allowed_limit_keys = {
+        "max_download_bytes", "max_package_bytes", "timeout_seconds",
+        "max_entries",
+    }
     if set(limits) - allowed_limit_keys:
         bad = sorted(set(limits) - allowed_limit_keys)[0]
         raise CatalogError(f"catalog.limits: unknown field {bad}")
@@ -325,6 +535,11 @@ def validate_catalog_document(doc: Any) -> Catalog:
     if not _is_int(max_download) or not (1 <= max_download <= MAX_DOWNLOAD_BYTES):
         raise CatalogError(
             f"catalog.limits.max_download_bytes: integer in 1..{MAX_DOWNLOAD_BYTES} expected"
+        )
+    max_package = limits.get("max_package_bytes", MAX_PACKAGE_BYTES)
+    if not _is_int(max_package) or not (1 <= max_package <= MAX_PACKAGE_BYTES):
+        raise CatalogError(
+            f"catalog.limits.max_package_bytes: integer in 1..{MAX_PACKAGE_BYTES} expected"
         )
     timeout = limits["timeout_seconds"]
     if not _is_int(timeout) or not (1 <= timeout <= MAX_TIMEOUT_SECONDS):
@@ -343,7 +558,9 @@ def validate_catalog_document(doc: Any) -> Catalog:
     entries: list[ModEntry] = []
     seen: set[str] = set()
     for i, raw in enumerate(raw_mods):
-        entry = _validate_entry(raw, f"catalog.mods[{i}]", origins, max_download)
+        entry = _validate_entry(
+            raw, f"catalog.mods[{i}]", origins, max_download, max_package
+        )
         if entry.id in seen:
             raise CatalogError(f"catalog.mods[{i}].id: duplicate id {entry.id}")
         seen.add(entry.id)
@@ -352,6 +569,7 @@ def validate_catalog_document(doc: Any) -> Catalog:
     return Catalog(
         origins=tuple(origins_list),
         max_download_bytes=max_download,
+        max_package_bytes=max_package,
         timeout_seconds=timeout,
         max_entries=max_entries,
         entries=tuple(entries),
@@ -412,51 +630,72 @@ def load_catalog(path: str | Path) -> Catalog:
     return parse_catalog_bytes(data)
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def _reject(self, req, fp, code, msg, headers):
+class _AllowedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow HTTPS redirects only when the target origin is allowlisted."""
+
+    max_redirections = 5
+    max_repeats = 2
+
+    def __init__(self, origins: frozenset[str]):
+        self.origins = origins
+
+    def _reject(self, fp, message: str, code: int) -> None:
         if fp is not None:
             try:
                 fp.close()
             except OSError:
                 pass
-        raise DownloadError(f"redirects are not allowed (HTTP {code})")
+        raise DownloadError(f"{message} (HTTP {code})")
 
-    http_error_300 = _reject
-    http_error_301 = _reject
-    http_error_302 = _reject
-    http_error_303 = _reject
-    http_error_307 = _reject
-    http_error_308 = _reject
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            target = urllib.parse.urljoin(req.full_url, newurl)
+            target_url, parts = _parse_https_url(target, "redirect")
+        except (CatalogError, ValueError):
+            self._reject(fp, "redirect to a non-HTTPS or invalid URL rejected", code)
+        if _origin_parts(parts) not in self.origins:
+            self._reject(fp, "redirect to a non-allowlisted origin rejected", code)
+        try:
+            return super().redirect_request(
+                req, fp, code, msg, headers, target_url
+            )
+        except urllib.error.HTTPError as exc:
+            self._reject(fp, f"redirect rejected: {exc}", code)
 
 
 def _default_ssl_context() -> ssl.SSLContext:
     return ssl.create_default_context()
 
 
-def _make_opener(context: ssl.SSLContext | None) -> urllib.request.OpenerDirector:
+def _make_opener(
+    context: ssl.SSLContext | None, origins: frozenset[str]
+) -> urllib.request.OpenerDirector:
     ctx = context if context is not None else _default_ssl_context()
     return urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         urllib.request.HTTPSHandler(context=ctx),
-        _NoRedirectHandler(),
+        _AllowedRedirectHandler(origins),
     )
 
 
-def stream_download(
+def stream_download_url(
     catalog: Catalog,
-    entry: ModEntry,
+    url: str | None,
+    expected_size: int,
     out_file,
     ssl_context: ssl.SSLContext | None = None,
 ) -> int:
-    """Download ENTRY into OUT_FILE with strict origin, size and redirect checks."""
-    url, parts = _parse_https_url(entry.url, "entry.url")
+    """Download URL into OUT_FILE with strict origin, size and redirect checks."""
+    if url is None:
+        raise CatalogError("entry.url: URL is missing")
+    url, parts = _parse_https_url(url, "entry.url")
     if _origin_parts(parts) not in catalog.origins:
         raise CatalogError("entry.url: origin is not allowlisted")
     request = urllib.request.Request(
-        url, method="GET", headers={"User-Agent": "rs-modbrowser/1"}
+        url, method="GET", headers={"User-Agent": "rs-modbrowser/2"}
     )
     try:
-        response = _make_opener(ssl_context).open(
+        response = _make_opener(ssl_context, catalog.origins).open(
             request, timeout=catalog.timeout_seconds
         )
     except urllib.error.HTTPError as exc:
@@ -472,35 +711,39 @@ def stream_download(
             if status != 200:
                 raise DownloadError(f"download failed: HTTP {status}")
             final_url = response.geturl()
-            if final_url != url:
-                try:
-                    final_parts = urllib.parse.urlsplit(final_url)
-                    same = _origin_parts(final_parts) == _origin_parts(parts)
-                except ValueError:
-                    same = False
-                if not same:
-                    raise DownloadError("redirected to a different origin")
+            try:
+                final_parts = urllib.parse.urlsplit(final_url)
+                final_ok = (
+                    final_parts.scheme.lower() == "https"
+                    and _origin_parts(final_parts) in catalog.origins
+                )
+            except ValueError:
+                final_ok = False
+            if not final_ok:
+                raise DownloadError("redirected to a non-allowlisted origin")
             length_header = response.headers.get("Content-Length")
             if length_header is not None:
                 try:
                     expected = int(length_header)
                 except ValueError as exc:
                     raise DownloadError("invalid Content-Length") from exc
-                if expected != entry.size:
+                if expected != expected_size:
                     raise DownloadError(
-                        f"Content-Length {expected} != catalog size {entry.size}"
+                        f"Content-Length {expected} != catalog size {expected_size}"
                     )
             while True:
                 try:
-                    chunk = response.read(min(CHUNK_SIZE, entry.size - total + 1))
+                    chunk = response.read(
+                        min(CHUNK_SIZE, expected_size - total + 1)
+                    )
                 except (TimeoutError, ssl.SSLError, OSError) as exc:
                     raise DownloadError(f"download read failed: {exc}") from exc
                 if not chunk:
                     break
                 total += len(chunk)
-                if total > entry.size:
+                if total > expected_size:
                     raise DownloadError(
-                        f"download is larger than catalog size {entry.size}"
+                        f"download is larger than catalog size {expected_size}"
                     )
                 try:
                     out_file.write(chunk)
@@ -511,19 +754,33 @@ def stream_download(
             response.close()
         except OSError:
             pass
-    if total != entry.size:
-        raise DownloadError(f"downloaded {total} bytes; expected {entry.size}")
+    if total != expected_size:
+        raise DownloadError(f"downloaded {total} bytes; expected {expected_size}")
     return total
 
 
-def verify_file(path: str | Path, entry: ModEntry) -> None:
+def stream_download(
+    catalog: Catalog,
+    entry: ModEntry,
+    out_file,
+    ssl_context: ssl.SSLContext | None = None,
+) -> int:
+    """Download single-file ENTRY into OUT_FILE."""
+    return stream_download_url(
+        catalog, entry.url, entry.size, out_file, ssl_context
+    )
+
+
+def verify_file(
+    path: str | Path, expected_size: int, expected_sha256: str
+) -> None:
     file_path = Path(path)
     try:
         size = file_path.stat().st_size
     except OSError as exc:
         raise LocalIoError(f"cannot stat downloaded file: {exc}") from exc
-    if size != entry.size:
-        raise VerificationError(f"size {size} != catalog size {entry.size}")
+    if size != expected_size:
+        raise VerificationError(f"size {size} != catalog size {expected_size}")
     digest = hashlib.sha256()
     try:
         with file_path.open("rb") as handle:
@@ -532,15 +789,29 @@ def verify_file(path: str | Path, entry: ModEntry) -> None:
     except OSError as exc:
         raise LocalIoError(f"cannot hash downloaded file: {exc}") from exc
     actual = digest.hexdigest()
-    if actual != entry.sha256:
+    if actual != expected_sha256:
         raise VerificationError(
-            f"SHA-256 {actual} != catalog SHA-256 {entry.sha256}"
+            f"SHA-256 {actual} != catalog SHA-256 {expected_sha256}"
         )
+
+
+def _validate_vimod_zip(path: str | Path) -> str:
+    """Check the ZIP end record and central directory without extracting."""
+    try:
+        with zipfile.ZipFile(path, "r") as archive:
+            archive.infolist()
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, EOFError, ValueError) as exc:
+        raise VerificationError(
+            f"zip-central-directory rejected the file: {exc}"
+        ) from exc
+    return "zip-central-directory"
 
 
 def validate_payload(kind: str, path: str | Path) -> str:
     """Run the offline format validator for KIND on PATH."""
     target = str(path)
+    if kind == "vimod":
+        return _validate_vimod_zip(path)
     if kind == "decl":
         script = REPO_ROOT / "tools" / "rsmod" / "rs-declvalidate"
         command = [sys.executable, str(script), target]
@@ -605,22 +876,73 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def install_entry(
-    catalog: Catalog,
-    entry: ModEntry,
-    target_dir: str | Path,
-    ssl_context: ssl.SSLContext | None = None,
-) -> InstallResult:
-    target = Path(target_dir)
+def _publish_directory(temp_dir: Path, final_dir: Path, target: Path) -> None:
+    """Move TEMP_DIR into FINAL_DIR, replacing an existing directory."""
+    backup: Path | None = None
     try:
-        if target.exists() and not target.is_dir():
-            raise LocalIoError(f"target is not a directory: {target}")
-        target.mkdir(parents=True, exist_ok=True)
-    except LocalIoError:
+        if final_dir.exists() or final_dir.is_symlink():
+            backup = Path(
+                tempfile.mkdtemp(prefix=".rs-modbrowser-old-", dir=str(target))
+            )
+            backup.rmdir()
+            os.rename(final_dir, backup)
+        try:
+            os.rename(temp_dir, final_dir)
+        except OSError:
+            if backup is not None and not (
+                final_dir.exists() or final_dir.is_symlink()
+            ):
+                try:
+                    os.rename(backup, final_dir)
+                except OSError:
+                    pass
+                else:
+                    backup = None
+            raise
+        _fsync_dir(target)
+        if backup is not None:
+            if backup.is_dir() and not backup.is_symlink():
+                shutil.rmtree(backup, ignore_errors=True)
+            else:
+                try:
+                    backup.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            backup = None
+    except OSError as exc:
+        raise LocalIoError(f"cannot install {final_dir}: {exc}") from exc
+
+
+def _write_download(
+    catalog: Catalog,
+    url: str | None,
+    expected_size: int,
+    temp_path: Path,
+    ssl_context: ssl.SSLContext | None,
+) -> None:
+    try:
+        fd = os.open(temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError as exc:
+        raise LocalIoError(f"cannot create temporary file: {exc}") from exc
+    try:
+        with os.fdopen(fd, "wb") as out_file:
+            stream_download_url(
+                catalog, url, expected_size, out_file, ssl_context
+            )
+            out_file.flush()
+            os.fsync(out_file.fileno())
+    except ModBrowserError:
         raise
     except OSError as exc:
-        raise LocalIoError(f"cannot create target directory: {exc}") from exc
+        raise LocalIoError(f"cannot write temporary file: {exc}") from exc
 
+
+def _install_single_file(
+    catalog: Catalog,
+    entry: ModEntry,
+    target: Path,
+    ssl_context: ssl.SSLContext | None,
+) -> InstallResult:
     final_name = _check_flat_filename(entry.filename)
     final_path = target / final_name
     temp_dir: Path | None = None
@@ -633,22 +955,12 @@ def install_entry(
             # Keep the real base name for validators that check file names
             # (rs-declvalidate requires <id>.json).
             temp_path = temp_dir / final_name
-            fd = os.open(
-                temp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
-            )
         except OSError as exc:
-            raise LocalIoError(f"cannot create temporary file: {exc}") from exc
-        try:
-            with os.fdopen(fd, "wb") as out_file:
-                stream_download(catalog, entry, out_file, ssl_context)
-                out_file.flush()
-                os.fsync(out_file.fileno())
-        except ModBrowserError:
-            raise
-        except OSError as exc:
-            raise LocalIoError(f"cannot write temporary file: {exc}") from exc
-
-        verify_file(temp_path, entry)
+            raise LocalIoError(f"cannot create temporary folder: {exc}") from exc
+        _write_download(
+            catalog, entry.url, entry.size, temp_path, ssl_context
+        )
+        verify_file(temp_path, entry.size, entry.sha256 or "")
         label = validate_payload(entry.kind, temp_path)
         try:
             os.chmod(temp_path, 0o644)
@@ -671,12 +983,127 @@ def install_entry(
                 pass
 
 
+def _install_directory(
+    catalog: Catalog,
+    entry: ModEntry,
+    target: Path,
+    ssl_context: ssl.SSLContext | None,
+) -> InstallResult:
+    final_dir = target / entry.id
+    temp_dir: Path | None = None
+    try:
+        try:
+            temp_dir = Path(
+                tempfile.mkdtemp(prefix=".rs-modbrowser-", dir=str(target))
+            )
+        except OSError as exc:
+            raise LocalIoError(f"cannot create temporary folder: {exc}") from exc
+        if entry.kind == "vimod":
+            archive_name = _check_flat_filename(f"{entry.id}.zip")
+            temp_path = temp_dir / archive_name
+            _write_download(
+                catalog, entry.url, entry.size, temp_path, ssl_context
+            )
+            verify_file(temp_path, entry.size, entry.sha256 or "")
+            label = validate_payload("vimod", temp_path)
+            try:
+                os.chmod(temp_path, 0o644)
+            except OSError as exc:
+                raise LocalIoError(
+                    f"cannot set permissions on {temp_path}: {exc}"
+                ) from exc
+        elif entry.kind == "vehicle_pack":
+            for item in entry.files:
+                dest = temp_dir.joinpath(*item.name.split("/"))
+                try:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    raise LocalIoError(
+                        f"cannot create package folder: {exc}"
+                    ) from exc
+                _write_download(
+                    catalog, item.url, item.size, dest, ssl_context
+                )
+                verify_file(dest, item.size, item.sha256)
+                try:
+                    os.chmod(dest, 0o644)
+                except OSError as exc:
+                    raise LocalIoError(
+                        f"cannot set permissions on {dest}: {exc}"
+                    ) from exc
+            label = "size+sha256"
+        else:
+            raise VerificationError(f"unknown directory kind: {entry.kind}")
+        _publish_directory(temp_dir, final_dir, target)
+        temp_dir = None
+        return InstallResult(entry=entry, path=final_dir, validated_with=label)
+    finally:
+        if temp_dir is not None:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def install_entry(
+    catalog: Catalog,
+    entry: ModEntry,
+    target_dir: str | Path,
+    ssl_context: ssl.SSLContext | None = None,
+) -> InstallResult:
+    target = Path(target_dir)
+    try:
+        if target.exists() and not target.is_dir():
+            raise LocalIoError(f"target is not a directory: {target}")
+        target.mkdir(parents=True, exist_ok=True)
+    except LocalIoError:
+        raise
+    except OSError as exc:
+        raise LocalIoError(f"cannot create target directory: {exc}") from exc
+
+    if entry.kind in DIRECTORY_KINDS:
+        return _install_directory(catalog, entry, target, ssl_context)
+    return _install_single_file(catalog, entry, target, ssl_context)
+
+
 def _installed_state(entry: ModEntry, target: Path) -> bool:
+    if entry.kind == "vimod":
+        base = target / entry.id
+        if base.is_symlink() or not base.is_dir():
+            return False
+        path = base / f"{entry.id}.zip"
+        if path.is_symlink() or not path.is_file():
+            return False
+        try:
+            if path.stat().st_size != entry.size:
+                return False
+            verify_file(path, entry.size, entry.sha256 or "")
+        except (OSError, ModBrowserError):
+            return False
+        return True
+    if entry.kind == "vehicle_pack":
+        base = target / entry.id
+        if base.is_symlink() or not base.is_dir():
+            return False
+        for item in entry.files:
+            current = base
+            try:
+                for part in item.name.split("/"):
+                    current = current / part
+                    if current.is_symlink():
+                        return False
+                if not current.is_file():
+                    return False
+                if current.stat().st_size != item.size:
+                    return False
+                verify_file(current, item.size, item.sha256)
+            except (OSError, ModBrowserError):
+                return False
+        return True
     path = target / entry.filename
     try:
-        if not path.is_file() or path.stat().st_size != entry.size:
+        if path.is_symlink() or not path.is_file():
             return False
-        verify_file(path, entry)
+        if path.stat().st_size != entry.size:
+            return False
+        verify_file(path, entry.size, entry.sha256 or "")
     except (OSError, ModBrowserError):
         return False
     return True
@@ -695,7 +1122,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "staging directory after HTTPS download, hash and format checks."
         ),
     )
-    parser.add_argument("--version", action="version", version="rs-modbrowser 1")
+    parser.add_argument("--version", action="version", version="rs-modbrowser 2")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_validate = sub.add_parser("validate", help="strictly validate a catalog")
@@ -751,6 +1178,7 @@ def main(argv: list[str] | None = None) -> int:
                 "schema": SCHEMA,
                 "mods": len(catalog.entries),
                 "allowed_origins": list(catalog.origins),
+                "max_package_bytes": catalog.max_package_bytes,
             }
             if as_json:
                 print(json.dumps(result))
@@ -764,18 +1192,7 @@ def main(argv: list[str] | None = None) -> int:
             target = Path(args.target) if args.target else None
             rows = []
             for entry in catalog.entries:
-                item = {
-                    "id": entry.id,
-                    "name": entry.name,
-                    "version": entry.version,
-                    "author": entry.author,
-                    "summary": entry.summary,
-                    "kind": entry.kind,
-                    "size": entry.size,
-                    "sha256": entry.sha256,
-                    "source_page": entry.source_page,
-                    "filename": entry.filename,
-                }
+                item = entry.listing_dict()
                 if target is not None:
                     item["installed"] = _installed_state(entry, target)
                 rows.append(item)
@@ -799,7 +1216,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(
                     f"installed {result.entry.id} -> {result.path} "
-                    f"({result.entry.size} bytes, {result.validated_with})"
+                    f"({result.entry.total_size} bytes, {result.validated_with})"
                 )
             return 0
         raise UsageError(f"unknown command: {args.command}")

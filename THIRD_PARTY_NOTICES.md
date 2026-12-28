@@ -50,6 +50,26 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### VIModLoader fork (`pcmods/`, Flan PC Mods)
+
+Vendored on 2026-12-28 from `flashierpeak/VIModLoader`, branch `main`,
+commit `2c2552acb63432045348360abb58631519f2d083` (beta 0.33), GPL-3.0.
+`pcmods/` is a modified fork: build fixes for a clean checkout and LLVM 20+
+(`dependencies.sh` VISE bridge header, `-nostdinc++`, linker script sections,
+SDK header conflicts, LLVM/lld detection), English loader log and mod-scan
+messages, and an XOM read-failure version-detection fix. The exact file list
+is in `pcmods/NOTICE.md`. Upstream `README.md`/`README.es.md` are kept as
+`VIMODLOADER-README.md`/`VIMODLOADER-README.es.md`; `pcmods/LICENSE`
+(GPL-3.0) and `pcmods/THIRD-PARTY.md` are kept verbatim. Not copied:
+upstream `.github/`, `ref/`, `mods/`, `out/`, the prebuilt release ELF and
+`payload/host.bin`. `dependencies.sh` downloads pinned third-party sources
+into the ignored `pcmods/ref/` and `pcmods/mods/` folders; their licenses
+(ViceHook MIT, VISE MIT, stb, Selawik, vicehook-plugin-template) and the
+upstream CC BY 4.0 NativeDB notice are recorded in `pcmods/THIRD-PARTY.md`.
+The built ELF links the GPL PS5 payload SDK and is GPL-3.0 as a whole; built
+ELFs are not committed. Source offer: upstream commit above plus the local
+fork and notices.
+
 ### PS5 14.42 full-jailbreak trees (`xom/jailbreak-1442/`)
 
 These GPL console trees stay separate from MIT host tools, the MIT-plus-credit
@@ -164,7 +184,7 @@ notice/source/relinking duty is met.
 
 | Project | License | Use in RetailStack |
 | --- | --- | --- |
-| ScriptHook VI (PS5/PC) | GPL-3.0-or-later | ABI append-only pattern studied; no code copied. |
+| ScriptHook VI (PS5/PC) | GPL-3.0-or-later | ABI append-only pattern studied; no code copied. Its NativeDB-derived native tables are used only in the `pcmods/` VIModLoader fork under CC BY 4.0 (see `pcmods/THIRD-PARTY.md`). |
 | ps5-gtav-menu | MIT (reported; verify before any reuse) | Architecture ideas only; no code copied. |
 | awesome-gta-vi-localize, openrage, vicerpf, forge9, ViceViewerVI | MIT | Public format facts and precedent for RPF9; no code copied, no names DB used. |
 | kstuff-ng forks, ViceFX, CheatRunner, ViceTuner | GPL-3.0 | External runtime or research reference only; no code copied. Stock kstuff stays unmodified. ElNino is no longer reference-only; it is vendored in the GPL tree under `xom/jailbreak-1442/el_nino/`. |

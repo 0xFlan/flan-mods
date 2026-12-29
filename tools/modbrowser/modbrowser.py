@@ -1206,6 +1206,29 @@ def _build_parser() -> argparse.ArgumentParser:
         "--target", required=True, help="local staging directory"
     )
     p_mailbox.add_argument("--json", action="store_true", help="emit JSON")
+
+    p_watch = sub.add_parser(
+        "watch",
+        help="watch the console mailbox over FTP and install mods in the background",
+    )
+    p_watch.add_argument("catalog", help="path to catalog JSON")
+    p_watch.add_argument("--host", required=True, help="console IP address or host name")
+    p_watch.add_argument(
+        "--ftp-port", type=int, default=2121, help="console FTP port (default 2121)"
+    )
+    p_watch.add_argument(
+        "--target", required=True, help="local folder for verified downloads"
+    )
+    p_watch.add_argument(
+        "--interval",
+        type=float,
+        default=2.0,
+        help="seconds between mailbox checks in background mode (default 2)",
+    )
+    p_watch.add_argument(
+        "--once", action="store_true", help="process pending requests once and exit"
+    )
+    p_watch.add_argument("--json", action="store_true", help="emit JSON lines")
     return parser
 
 
@@ -1301,6 +1324,19 @@ def main(argv: list[str] | None = None) -> int:
                 if not results:
                     print("OK: no stage requests")
             return 0
+        if args.command == "watch":
+            # Imported here because console.py uses this module's installer.
+            import console as console_tool
+
+            return console_tool.run_watch(
+                catalog,
+                args.host,
+                args.target,
+                port=args.ftp_port,
+                interval=args.interval,
+                once=args.once,
+                as_json=as_json,
+            )
         raise UsageError(f"unknown command: {args.command}")
     except ModBrowserError as exc:
         return _fail(exc, as_json)

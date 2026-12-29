@@ -29,6 +29,9 @@ constexpr size_t kMaxCatalogFiles = 16;
 constexpr size_t kMaxNotes = 16;
 constexpr size_t kMaxEntriesPerCatalog = 512;
 constexpr uint64_t kMaxPackageBytes = 4294967296ULL; /* 4 GiB */
+constexpr size_t kPcmHeaderBytes = 80;
+constexpr size_t kPcmMaxManifestBytes = 8 * 1024 * 1024;
+constexpr uint64_t kPcmMaxFileBytes = 8ull * 1024ull * 1024ull * 1024ull;
 
 bool ends_with(const std::string &text, const char *suffix) {
     const size_t n = std::strlen(suffix);
@@ -151,10 +154,11 @@ struct JValue {
 
 class JsonParser {
   public:
-    explicit JsonParser(const std::string &data) : data_(data) {}
+    explicit JsonParser(const std::string &data, size_t max_bytes = kMaxCatalogFileBytes)
+        : data_(data), max_bytes_(max_bytes) {}
 
     bool parse(JValue &out, std::string &error) {
-        if (data_.size() > kMaxCatalogFileBytes) {
+        if (data_.size() > max_bytes_) {
             error = "file too large";
             return false;
         }
@@ -526,6 +530,7 @@ class JsonParser {
     }
 
     const std::string &data_;
+    size_t max_bytes_ = 0;
     size_t pos_ = 0;
 };
 
@@ -720,6 +725,11 @@ void write_u32(std::vector<uint8_t> &block, size_t off, uint32_t v) {
     block[off + 3] = static_cast<uint8_t>((v >> 24) & 0xffu);
 }
 
+uint32_t peek_u32(const uint8_t *data, size_t off) {
+    return static_cast<uint32_t>(data[off + 0]) | (static_cast<uint32_t>(data[off + 1]) << 8) |
+           (static_cast<uint32_t>(data[off + 2]) << 16) | (static_cast<uint32_t>(data[off + 3]) << 24);
+}
+
 void write_u64(std::vector<uint8_t> &block, size_t off, uint64_t v) {
     for (size_t i = 0; i < 8; i++) {
         block[off + i] = static_cast<uint8_t>((v >> (8u * i)) & 0xffu);
@@ -859,6 +869,279 @@ bool decl_installed_version(const std::string &path, std::string &version) {
         version = mod.version;
     }
     return !version.empty();
+}
+
+bool read_small_file(const std::string &path, size_t max_bytes, std::string &out) {
+    out.clear();
+    const int fd = open(path.c_str(), O_RDONLY);
+    if (fd < 0) {
+        return false;
+    }
+    struct stat st = {};
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        static_cast<unsigned long long>(st.st_size) > max_bytes) {
+        close(fd);
+        return false;
+    }
+    out.resize(static_cast<size_t>(st.st_size));
+    size_t done = 0;
+    while (done < out.size()) {
+        const ssize_t n = read(fd, out.data() + done, out.size() - done);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            close(fd);
+            out.clear();
+            return false;
+        }
+        if (n == 0) {
+            break;
+        }
+        done += static_cast<size_t>(n);
+    }
+    close(fd);
+    if (done != out.size()) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+uint32_t pcm_crc32(const uint8_t *data, size_t size) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < size; i++) {
+        crc ^= data[i];
+        for (int bit = 0; bit < 8; bit++) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+    }
+    return ~crc;
+}
+
+uint32_t pcm_u32(const uint8_t *p) {
+    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+uint64_t pcm_u64(const uint8_t *p) {
+    return static_cast<uint64_t>(pcm_u32(p)) | (static_cast<uint64_t>(pcm_u32(p + 4)) << 32);
+}
+
+bool read_exact(int fd, uint8_t *out, size_t size) {
+    size_t done = 0;
+    while (done < size) {
+        const ssize_t n = read(fd, out + done, size - done);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (n == 0) {
+            return false;
+        }
+        done += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+/* Lightweight rs-pcmod/1 header + manifest check for catalog state.  The
+ * full package, blob hashes and imports are verified again by the PC-mod
+ * planner/runtime before anything loads.  This only stops a renamed, corrupt
+ * or mismatched package from showing INSTALLED for the wrong catalog id. */
+bool pcm_manifest_matches_id(const std::string &path, const std::string &expected_id) {
+#ifdef O_NOFOLLOW
+    const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW);
+#else
+    const int fd = open(path.c_str(), O_RDONLY);
+#endif
+    if (fd < 0) {
+        return false;
+    }
+    struct stat st = {};
+    bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= static_cast<off_t>(kPcmHeaderBytes) &&
+              static_cast<uint64_t>(st.st_size) <= kPcmMaxFileBytes;
+    uint8_t header[kPcmHeaderBytes] = {};
+    if (!ok || !read_exact(fd, header, sizeof header)) {
+        close(fd);
+        return false;
+    }
+    if (std::memcmp(header, "RSPCMOD1", 8) != 0) {
+        close(fd);
+        return false;
+    }
+    const uint32_t version = pcm_u32(header + 8);
+    const uint32_t header_size = pcm_u32(header + 12);
+    const uint64_t file_size = pcm_u64(header + 16);
+    const uint64_t manifest_offset = pcm_u64(header + 24);
+    const uint64_t manifest_size = pcm_u64(header + 32);
+    const uint32_t manifest_crc = pcm_u32(header + 40);
+    const uint32_t flags = pcm_u32(header + 44);
+    if (version != 1u || header_size != kPcmHeaderBytes || manifest_offset != kPcmHeaderBytes || flags != 0u ||
+        file_size != static_cast<uint64_t>(st.st_size) || manifest_size < 2u ||
+        manifest_size > kPcmMaxManifestBytes || manifest_size > file_size - kPcmHeaderBytes) {
+        close(fd);
+        return false;
+    }
+    std::string manifest;
+    manifest.resize(static_cast<size_t>(manifest_size));
+    ok = read_exact(fd, reinterpret_cast<uint8_t *>(manifest.data()), manifest.size());
+    struct stat after = {};
+    if (ok && (fstat(fd, &after) != 0 || after.st_size != st.st_size)) {
+        ok = false;
+    }
+    close(fd);
+    if (!ok) {
+        return false;
+    }
+    if (pcm_crc32(reinterpret_cast<const uint8_t *>(manifest.data()), manifest.size()) != manifest_crc) {
+        return false;
+    }
+    JValue root;
+    std::string error;
+    JsonParser parser(manifest, kPcmMaxManifestBytes);
+    if (!parser.parse(root, error) || root.type != JValue::Type::Object) {
+        return false;
+    }
+    const JValue *format = root.find("format");
+    const JValue *id = root.find("id");
+    return format != nullptr && format->type == JValue::Type::String && format->str == "rs-pcmod/1" &&
+           id != nullptr && id->type == JValue::Type::String && id->str == expected_id;
+}
+
+/* Reads the host-written installed stamp: schema, id, optional kind and version lines. */
+bool installed_stamp_version(const std::string &path, const std::string &expected_id,
+                             std::string &version, const char *expected_kind = nullptr) {
+    version.clear();
+    std::string data;
+    if (!read_small_file(path, 512, data)) {
+        return false;
+    }
+    bool schema_ok = false;
+    bool id_ok = false;
+    bool kind_ok = expected_kind == nullptr;
+    std::string found;
+    size_t pos = 0;
+    while (pos <= data.size()) {
+        size_t end = data.find('\n', pos);
+        if (end == std::string::npos) {
+            end = data.size();
+        }
+        std::string line = data.substr(pos, end - pos);
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        const size_t eq = line.find('=');
+        if (eq != std::string::npos) {
+            const std::string key = line.substr(0, eq);
+            const std::string value = line.substr(eq + 1);
+            if (key == "schema") {
+                schema_ok = value == "rs-installed/1";
+            } else if (key == "id") {
+                id_ok = value == expected_id;
+            } else if (key == "kind") {
+                kind_ok = expected_kind == nullptr || value == expected_kind;
+            } else if (key == "version") {
+                found = value;
+            }
+        }
+        if (end == data.size()) {
+            break;
+        }
+        pos = end + 1;
+    }
+    if (!schema_ok || !id_ok || !kind_ok || found.empty()) {
+        return false;
+    }
+    version = found.size() > 32 ? cap_utf8(found, 32) : found;
+    return !version.empty();
+}
+
+/* Detects one catalog entry against the console folders. */
+bool entry_installed(uint32_t kind, const std::string &id, const std::string &catalog_version,
+                     const std::string &staged_dir, const std::string &mods_dir,
+                     std::string &installed_version, uint32_t &state) {
+    installed_version.clear();
+    state = RS_CATALOG_STATE_AVAILABLE;
+    bool installed = false;
+    switch (kind) {
+    case RS_CATALOG_KIND_DECL: {
+        const std::string mod_path = mods_dir + "/" + id + ".json";
+        if (regular_file(mod_path)) {
+            installed = true;
+            if (decl_installed_version(mod_path, installed_version) && installed_version != catalog_version) {
+                state = RS_CATALOG_STATE_UPDATE;
+            } else {
+                state = RS_CATALOG_STATE_INSTALLED;
+            }
+        }
+        break;
+    }
+    case RS_CATALOG_KIND_PCM:
+        installed = regular_file(staged_dir + "/" + id + ".pcm");
+        break;
+    case RS_CATALOG_KIND_RSMOD:
+        installed = regular_file(staged_dir + "/" + id + ".rsmod");
+        break;
+    case RS_CATALOG_KIND_VIMOD:
+        /* Converted PC mods live in staged/<id>.pcm; raw VIModLoader trees
+         * alone are not counted as installed. */
+        if (pcm_manifest_matches_id(staged_dir + "/" + id + ".pcm", id) &&
+            installed_stamp_version(staged_dir + "/" + id + ".installed", id, installed_version, "vimod")) {
+            installed = true;
+        }
+        break;
+    case RS_CATALOG_KIND_VEHICLE_PACK:
+        if (directory_has_regular(staged_dir + "/" + id, 3)) {
+            installed = true;
+        } else if (installed_stamp_version(staged_dir + "/" + id + ".installed", id, installed_version,
+                                           "vehicle_pack")) {
+            installed = true;
+        }
+        break;
+    default:
+        break;
+    }
+    if (installed && state == RS_CATALOG_STATE_AVAILABLE) {
+        if (!installed_version.empty() && installed_version != catalog_version) {
+            state = RS_CATALOG_STATE_UPDATE;
+        } else {
+            state = RS_CATALOG_STATE_INSTALLED;
+        }
+    }
+    return installed;
+}
+
+bool block_string(const uint8_t *block, size_t size, uint32_t off, size_t max_len, std::string &out) {
+    out.clear();
+    if (off == 0u || off >= size) {
+        return false;
+    }
+    for (size_t n = 0; n <= max_len && off + n < size; n++) {
+        const char c = static_cast<char>(block[off + n]);
+        if (c == '\0') {
+            return !out.empty();
+        }
+        out.push_back(c);
+    }
+    return false;
+}
+
+bool block_header_ok(const uint8_t *block, size_t size, uint32_t &total, uint32_t &count) {
+    if (!block || size < RS_CATALOG_BLOCK_MIN_BYTES) {
+        return false;
+    }
+    if (peek_u32(block, 0) != RS_CATALOG_BLOCK_MAGIC || peek_u32(block, 4) != RS_CATALOG_BLOCK_VERSION) {
+        return false;
+    }
+    total = peek_u32(block, 8);
+    count = peek_u32(block, 12);
+    if (total < RS_CATALOG_BLOCK_MIN_BYTES || total > size || total > RS_CATALOG_BLOCK_MAX_BYTES ||
+        count > RS_CATALOG_MAX) {
+        return false;
+    }
+    return true;
 }
 
 void add_note(CatalogLoad &load, const std::string &text) {
@@ -1017,43 +1300,11 @@ CatalogLoad loadCatalog(const std::string &catalog_dir, const std::string &stage
                 continue;
             }
 
-            bool installed = false;
             std::string installed_version;
             uint32_t state = RS_CATALOG_STATE_AVAILABLE;
-            switch (entry.kind_id) {
-            case RS_CATALOG_KIND_DECL: {
-                const std::string mod_path = mods_dir + "/" + entry.id + ".json";
-                if (regular_file(mod_path)) {
-                    installed = true;
-                    if (decl_installed_version(mod_path, installed_version) &&
-                        installed_version != entry.version) {
-                        state = RS_CATALOG_STATE_UPDATE;
-                    } else {
-                        state = RS_CATALOG_STATE_INSTALLED;
-                    }
-                }
-                break;
-            }
-            case RS_CATALOG_KIND_PCM:
-                installed = regular_file(staged_dir + "/" + entry.id + ".pcm");
-                break;
-            case RS_CATALOG_KIND_RSMOD:
-                installed = regular_file(staged_dir + "/" + entry.id + ".rsmod");
-                break;
-            case RS_CATALOG_KIND_VIMOD:
-                installed = regular_file(staged_dir + "/" + entry.id + "/" + entry.id + ".zip");
-                break;
-            case RS_CATALOG_KIND_VEHICLE_PACK:
-                installed = directory_has_regular(staged_dir + "/" + entry.id, 3);
-                break;
-            default:
-                break;
-            }
-            if (installed) {
-                if (state == RS_CATALOG_STATE_AVAILABLE) {
-                    state = RS_CATALOG_STATE_INSTALLED;
-                }
-            } else if (hasStageRequest(mailbox_dir, entry.id)) {
+            const bool installed = entry_installed(entry.kind_id, entry.id, entry.version, staged_dir,
+                                                   mods_dir, installed_version, state);
+            if (!installed && hasStageRequest(mailbox_dir, entry.id)) {
                 state = RS_CATALOG_STATE_QUEUED;
             }
 
@@ -1068,6 +1319,90 @@ CatalogLoad loadCatalog(const std::string &catalog_dir, const std::string &stage
         }
     }
     return result;
+}
+
+uint32_t checkQueuedCatalogUpdates(const uint8_t *block, size_t size,
+                                   const std::string &staged_dir,
+                                   const std::string &mods_dir,
+                                   const std::string &mailbox_dir,
+                                   std::vector<CatalogStateChange> &changes) {
+    changes.clear();
+    uint32_t total = 0;
+    uint32_t count = 0;
+    if (!block_header_ok(block, size, total, count)) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        const size_t rec = RS_CATALOG_RECORDS_OFF + static_cast<size_t>(i) * RS_CATALOG_ENTRY_SIZE;
+        if (rec + RS_CATALOG_ENTRY_SIZE > total) {
+            break;
+        }
+        if (peek_u32(block, rec + 44) != RS_CATALOG_STATE_QUEUED) {
+            continue;
+        }
+        const uint32_t kind = peek_u32(block, rec + 40);
+        if (kind > RS_CATALOG_KIND_VEHICLE_PACK) {
+            continue;
+        }
+        std::string id;
+        std::string version;
+        if (!block_string(block, total, peek_u32(block, rec + 0), 32, id) ||
+            !block_string(block, total, peek_u32(block, rec + 12), 32, version)) {
+            continue;
+        }
+        std::string installed_version;
+        uint32_t state = RS_CATALOG_STATE_AVAILABLE;
+        const bool installed = entry_installed(kind, id, version, staged_dir, mods_dir,
+                                               installed_version, state);
+        if (!installed) {
+            if (hasStageRequest(mailbox_dir, id)) {
+                continue;
+            }
+            state = RS_CATALOG_STATE_AVAILABLE;
+        }
+        if (state != RS_CATALOG_STATE_QUEUED) {
+            changes.push_back(CatalogStateChange{i, RS_CATALOG_STATE_QUEUED, state});
+        }
+    }
+    return static_cast<uint32_t>(changes.size());
+}
+
+bool setCatalogEntryState(std::vector<uint8_t> &block, uint32_t index, uint32_t state) {
+    uint32_t total = 0;
+    uint32_t count = 0;
+    if (!block_header_ok(block.data(), block.size(), total, count) || index >= count ||
+        state > RS_CATALOG_STATE_UPDATE) {
+        return false;
+    }
+    const size_t rec = RS_CATALOG_RECORDS_OFF + static_cast<size_t>(index) * RS_CATALOG_ENTRY_SIZE;
+    if (rec + RS_CATALOG_ENTRY_SIZE > block.size()) {
+        return false;
+    }
+    write_u32(block, rec + 44, state);
+    return true;
+}
+
+bool setCatalogEntryStateById(std::vector<uint8_t> &block, const std::string &id, uint32_t state,
+                              uint32_t &index) {
+    uint32_t total = 0;
+    uint32_t count = 0;
+    if (!block_header_ok(block.data(), block.size(), total, count) || state > RS_CATALOG_STATE_UPDATE) {
+        return false;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        const size_t rec = RS_CATALOG_RECORDS_OFF + static_cast<size_t>(i) * RS_CATALOG_ENTRY_SIZE;
+        if (rec + RS_CATALOG_ENTRY_SIZE > total) {
+            break;
+        }
+        std::string entry_id;
+        if (block_string(block.data(), total, peek_u32(block.data(), rec + 0), 32, entry_id) &&
+            entry_id == id) {
+            write_u32(block, rec + 44, state);
+            index = i;
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace rs

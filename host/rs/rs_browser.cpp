@@ -222,6 +222,48 @@ void set_message(const char *text, bool is_error) {
     browser.error = is_error;
 }
 
+uint8_t block_entry_state(uint32_t index) {
+    if (!catalog || index >= catalogCount) {
+        return RS_CATALOG_STATE_AVAILABLE;
+    }
+    const RsCatalogEntryRecord *entry = rs_catalog_entry(catalog, index);
+    if (!entry) {
+        return RS_CATALOG_STATE_AVAILABLE;
+    }
+    const uint32_t value = __atomic_load_n(
+        reinterpret_cast<const volatile uint32_t *>(&entry->state), __ATOMIC_ACQUIRE);
+    return value <= RS_CATALOG_STATE_UPDATE ? static_cast<uint8_t>(value) : RS_CATALOG_STATE_AVAILABLE;
+}
+
+/* The loader updates the mapped catalog block when the host worker finishes. */
+void sync_states(bool announce) {
+    bool changed = false;
+    for (uint32_t i = 0; i < catalogCount; i++) {
+        const uint8_t next = block_entry_state(i);
+        const uint8_t previous = browser.state[i];
+        if (next == previous) {
+            continue;
+        }
+        browser.state[i] = next;
+        changed = true;
+        if (announce && browser.open && previous == RS_CATALOG_STATE_QUEUED) {
+            const RsCatalogEntryRecord *entry = rs_catalog_entry(catalog, i);
+            const char *name = entry ? str_at(catalog, entry->name_off) : "";
+            if (next == RS_CATALOG_STATE_INSTALLED || next == RS_CATALOG_STATE_UPDATE) {
+                char text[96];
+                TextWriter writer(text);
+                writer.append("Installed ", name);
+                set_message(text, false);
+            } else if (next == RS_CATALOG_STATE_AVAILABLE) {
+                set_message("Request removed", true);
+            }
+        }
+    }
+    if (changed) {
+        clamp_selection();
+    }
+}
+
 void cycle_filter(int32_t direction) {
     int32_t next = static_cast<int32_t>(browser.filter) + direction;
     if (next < 0) {
@@ -233,7 +275,7 @@ void cycle_filter(int32_t direction) {
     browser.selected = 0;
     browser.scroll = 0;
     browser.detail = false;
-    clear_message();
+    /* Changing the filter never clears a queued message or a stage request. */
 }
 
 void format_size(uint64_t size, char *out, uint32_t capacity) {
@@ -352,15 +394,13 @@ void rsBrowserOpen() {
     browser.filter = 0;
     browser.selected = 0;
     browser.scroll = 0;
-    browser.pendingSequence = 0;
-    browser.pendingEntry = 0;
     clear_message();
+    sync_states(false);
 }
 
 void rsBrowserClose() {
     browser.open = false;
     browser.detail = false;
-    browser.pendingSequence = 0;
     clear_message();
 }
 
@@ -388,7 +428,6 @@ void rsBrowserHandleInput(const Input &input) {
     if (input.isPressed(buttons::padUp)) {
         if (!browser.detail && count > 0u) {
             browser.selected--;
-            clear_message();
         }
         clamp_selection();
         return;
@@ -396,7 +435,6 @@ void rsBrowserHandleInput(const Input &input) {
     if (input.isPressed(buttons::padDown)) {
         if (!browser.detail && count > 0u) {
             browser.selected++;
-            clear_message();
         }
         clamp_selection();
         return;
@@ -405,7 +443,6 @@ void rsBrowserHandleInput(const Input &input) {
         if (!browser.detail) {
             if (count > 0u) {
                 browser.detail = true;
-                clear_message();
             } else {
                 set_message("No mods match filter", true);
             }
@@ -417,7 +454,6 @@ void rsBrowserHandleInput(const Input &input) {
     if (input.isPressed(buttons::circle)) {
         if (browser.detail) {
             browser.detail = false;
-            clear_message();
         } else {
             rsBrowserClose();
         }
@@ -425,7 +461,8 @@ void rsBrowserHandleInput(const Input &input) {
 }
 
 void rsBrowserPoll() {
-    if (!browser.open || browser.pendingSequence == 0u) {
+    sync_states(browser.open);
+    if (browser.pendingSequence == 0u) {
         return;
     }
     const Host *h = host();
@@ -444,13 +481,19 @@ void rsBrowserPoll() {
     const RsCatalogEntryRecord *entry = index < catalogCount ? rs_catalog_entry(catalog, index) : nullptr;
     const char *name = entry ? str_at(catalog, entry->name_off) : "";
     if (status == SharedBlock::browserStatusOk) {
-        if (index < catalogCount) {
+        if (index < catalogCount && browser.state[index] != RS_CATALOG_STATE_INSTALLED) {
             browser.state[index] = RS_CATALOG_STATE_QUEUED;
+            clamp_selection();
         }
-        char text[96];
-        TextWriter writer(text);
-        writer.append("Queued ", name);
-        set_message(text, false);
+        if (browser.open) {
+            char text[96];
+            TextWriter writer(text);
+            writer.append("Queued ", name);
+            set_message(text, false);
+        }
+        return;
+    }
+    if (!browser.open) {
         return;
     }
     if (status == SharedBlock::browserStatusDenied) {

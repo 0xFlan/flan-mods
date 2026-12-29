@@ -14,10 +14,12 @@ Implements sections 2, 3, 4 and 8 of docs/contracts/RS-PCMOD.md:
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
 import os
 import re
+import stat
 import struct
 import tempfile
 import zlib
@@ -871,7 +873,7 @@ def _parse_manifest_json(manifest_bytes: bytes) -> dict[str, Any]:
     return value
 
 
-def _parse_header(raw: bytes) -> tuple[int, int, bytes]:
+def _unpack_header(raw: bytes, actual_file_size: int) -> tuple[int, int, bytes]:
     if len(raw) < len(limits.MAGIC) or raw[: len(limits.MAGIC)] != limits.MAGIC:
         _fail("BAD_MAGIC", "not an rs-pcmod package")
     if len(raw) < limits.HEADER_SIZE:
@@ -895,7 +897,7 @@ def _parse_header(raw: bytes) -> tuple[int, int, bytes]:
         _fail("BAD_HEADER", "invalid manifest offset")
     if flags != 0:
         _fail("BAD_HEADER", "unsupported header flags")
-    if file_size != len(raw):
+    if file_size != actual_file_size:
         _fail("BAD_SIZE", "header file_size does not match the package length")
     if manifest_size > limits.MAX_MANIFEST_BYTES:
         _fail("MANIFEST_TOO_LARGE", "manifest exceeds MAX_MANIFEST_BYTES")
@@ -904,12 +906,190 @@ def _parse_header(raw: bytes) -> tuple[int, int, bytes]:
     manifest_end = limits.HEADER_SIZE + manifest_size
     if manifest_end > file_size:
         _fail("BAD_SIZE", "manifest extends past the end of the package")
+    return manifest_size, manifest_crc32, manifest_sha256
+
+
+def _parse_header(raw: bytes) -> tuple[int, int, bytes]:
+    file_size = len(raw)
+    manifest_size, manifest_crc32, manifest_sha256 = _unpack_header(raw, file_size)
+    manifest_end = limits.HEADER_SIZE + manifest_size
     manifest_bytes = raw[limits.HEADER_SIZE : manifest_end]
     if (zlib.crc32(manifest_bytes) & 0xFFFFFFFF) != manifest_crc32:
         _fail("BAD_CRC", "manifest CRC-32 does not match the header")
     if hashlib.sha256(manifest_bytes).digest() != manifest_sha256:
         _fail("BAD_SHA256", "manifest SHA-256 does not match the header")
     return file_size, manifest_size, manifest_bytes
+
+
+def _read_exact_at(fd: int, offset: int, size: int) -> bytes:
+    parts: list[bytes] = []
+    remaining = size
+    position = offset
+    while remaining > 0:
+        try:
+            chunk = os.pread(fd, remaining, position)
+        except OSError as exc:
+            _fail("IO_ERROR", f"cannot read package: {exc}")
+        if not chunk:
+            break
+        parts.append(chunk)
+        remaining -= len(chunk)
+        position += len(chunk)
+    return b"".join(parts)
+
+
+@dataclass
+class PackageMetadata:
+    """Validated header, manifest and streaming SHA-256 without blob bytes."""
+
+    manifest: dict[str, Any]
+    file_size: int
+    sha256: str
+
+
+def read_package_metadata(path: str | os.PathLike[str]) -> PackageMetadata:
+    """Read and strictly validate a package header and manifest from a file.
+
+    Only the 80-byte header and the bounded manifest are held in memory. The
+    canonical blob layout is checked against the file size without loading
+    blob bytes. The whole-file SHA-256 and every image/file blob SHA-256 are
+    streamed in 1 MiB chunks. Symlinks are refused and the same open file
+    descriptor is used for every read; a changed file is rejected.
+    """
+
+    package_path = Path(path)
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(package_path, open_flags)
+    except FileNotFoundError:
+        _fail("INPUT_NOT_FOUND", f"package not found: {package_path}")
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            _fail("INPUT_NOT_FOUND", f"package path must not be a symlink: {package_path}")
+        _fail("IO_ERROR", f"cannot open package {package_path}: {exc}")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            _fail("INPUT_NOT_FOUND", f"package is not a regular file: {package_path}")
+        file_size = int(st.st_size)
+        if file_size > limits.MAX_PACKAGE_BYTES:
+            _fail(
+                "BAD_LIMIT",
+                f"package is {file_size} bytes; limit is {limits.MAX_PACKAGE_BYTES}",
+            )
+        header = _read_exact_at(fd, 0, min(limits.HEADER_SIZE, file_size))
+        manifest_size, manifest_crc32, manifest_sha256 = _unpack_header(header, file_size)
+        manifest_bytes = _read_exact_at(fd, limits.HEADER_SIZE, manifest_size)
+        if len(manifest_bytes) != manifest_size:
+            _fail("BAD_SIZE", "package manifest is truncated")
+        if (zlib.crc32(manifest_bytes) & 0xFFFFFFFF) != manifest_crc32:
+            _fail("BAD_CRC", "manifest CRC-32 does not match the header")
+        if hashlib.sha256(manifest_bytes).digest() != manifest_sha256:
+            _fail("BAD_SHA256", "manifest SHA-256 does not match the header")
+        manifest = _parse_manifest_json(manifest_bytes)
+        _validate_manifest_schema(manifest)
+        _validate_blob_layout(
+            manifest, manifest_size, file_size, None, verify_hashes=False
+        )
+
+        empty_digest = hashlib.sha256(b"").hexdigest()
+        blob_specs: list[tuple[int, int, str, str]] = []
+        for index, image in enumerate(manifest["images"]):
+            blob = image["blob"]
+            blob_specs.append(
+                (
+                    int(blob["offset"]),
+                    int(blob["size"]),
+                    str(blob["sha256"]),
+                    f"image {index} ({image['name']})",
+                )
+            )
+        for index, entry in enumerate(manifest["files"]):
+            blob_specs.append(
+                (
+                    int(entry["offset"]),
+                    int(entry["size"]),
+                    str(entry["sha256"]),
+                    f"file {index} ({entry['path']})",
+                )
+            )
+        nonzero_specs: list[tuple[int, int, str, str]] = []
+        for spec in blob_specs:
+            if spec[1] == 0:
+                if spec[2] != empty_digest:
+                    _fail(
+                        "BAD_BLOB_HASH",
+                        f"{spec[3]} blob hash does not match the manifest",
+                    )
+            else:
+                nonzero_specs.append(spec)
+
+        hasher = hashlib.sha256()
+        position = 0
+        spec_index = 0
+        active_digest: Any = None
+        active_end = 0
+        active_spec: tuple[int, int, str, str] | None = None
+        while position < file_size:
+            try:
+                chunk = os.pread(fd, min(_CHUNK_SIZE, file_size - position), position)
+            except OSError as exc:
+                _fail("IO_ERROR", f"cannot read package: {exc}")
+            if not chunk:
+                _fail("BAD_SIZE", "package is shorter than its header says")
+            hasher.update(chunk)
+            offset = 0
+            while offset < len(chunk):
+                absolute = position + offset
+                if active_digest is None:
+                    if spec_index >= len(nonzero_specs):
+                        offset = len(chunk)
+                        continue
+                    start, _size, _sha, what = nonzero_specs[spec_index]
+                    if absolute < start:
+                        skip = min(len(chunk) - offset, start - absolute)
+                        offset += skip
+                        continue
+                    if absolute > start:
+                        _fail(
+                            "BAD_BLOB_BOUNDS",
+                            f"{what} blob is outside the canonical layout",
+                        )
+                    active_digest = hashlib.sha256()
+                    active_end = start + _size
+                    active_spec = nonzero_specs[spec_index]
+                take = min(len(chunk) - offset, active_end - absolute)
+                if take <= 0:
+                    _fail("BAD_BLOB_BOUNDS", "package blob layout is inconsistent")
+                active_digest.update(chunk[offset : offset + take])
+                offset += take
+                if position + offset == active_end:
+                    assert active_spec is not None
+                    _start, _size, expected, what = active_spec
+                    if active_digest.hexdigest() != expected:
+                        _fail(
+                            "BAD_BLOB_HASH",
+                            f"{what} blob hash does not match the manifest",
+                        )
+                    active_digest = None
+                    active_spec = None
+                    spec_index += 1
+            position += len(chunk)
+        if active_digest is not None or spec_index != len(nonzero_specs):
+            _fail("BAD_BLOB_BOUNDS", "package blob layout does not match the manifest")
+
+        after = os.fstat(fd)
+        if after.st_size != st.st_size or after.st_mtime_ns != st.st_mtime_ns:
+            _fail("IO_ERROR", "package changed while it was being read")
+        if _read_exact_at(fd, 0, len(header)) != header or (
+            _read_exact_at(fd, limits.HEADER_SIZE, manifest_size) != manifest_bytes
+        ):
+            _fail("IO_ERROR", "package changed while it was being read")
+        return PackageMetadata(
+            manifest=manifest, file_size=file_size, sha256=hasher.hexdigest()
+        )
+    finally:
+        os.close(fd)
 
 
 def _entry_bounds(entry: dict[str, Any]) -> tuple[int, int]:

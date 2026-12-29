@@ -169,14 +169,14 @@ has SHA-256
 
 ## Build output status
 
-Built offline on 2026-12-28 against the patched `../el_nino` wrapper
-(20 staged files, including `src/rs_handoff.js`, `boot.fast.js`,
-`boot.original.js`, and `src/poc/payload.js`):
+Built offline for the El Nino 14.42 interim baseline wrapper against the patched
+`../el_nino` tree (20 staged files, including `src/rs_handoff.js`,
+`boot.fast.js`, `boot.original.js`, and `src/poc/payload.js`):
 
 - Output: `retail-stack/build/jailbreak-1442/autoloader/rs-elnino-autoloader.elf`
 - Size: 2,770,176 bytes
 - SHA-256:
-  `ae184e9d9928980c1aee5d2256d381ec603e46469609ead5b258cb1c9fbe21c1`
+  `5e40715d30efc5e209e3cf086262ee26c82a312a745db4dda06f57eaaaec8aa8`
 - Build pinning: `SOURCE_DATE_EPOCH=1798443798`; linker build-id disabled; two
   clean builds match byte-for-byte.
 - Version directory: `app/1.0.7-rs1/`; homescreen metadata title:
@@ -189,10 +189,10 @@ Built offline on 2026-12-28 against the patched `../el_nino` wrapper
   returns HTTP 500 and leaves the server running.
 - Staged page hashes: `frontend-staged-sha256.txt` beside the ELF. All 20
   entries in this build were checked byte-for-byte against the current
-  `../el_nino` source on 2026-12-28, including `index.html`
-  (  `2bd6e9bd…9d82`), `src/core.js` (`db4e5ef6…b274`), `src/main.js`
-  (`e1bfb6a3…3881`), `src/rs_handoff.js` (`8d699169…428f`),
-  `src/webkit/fontranges-entry.js` (`22fc10a0…3f8f`),
+  `../el_nino` source, including `index.html` (`d4c67cc9…6ee9`), `styles.css`
+  (`3137faa7…b9c89`), `src/core.js` (`a0833992…268f6`), `src/main.js`
+  (`cf613818…9d069`), `src/rs_handoff.js` (`8d699169…428f`),
+  `src/webkit/fontranges-entry.js` (`94d9b611…270d`),
   `src/native/boot.original.js` (`fbeeded6…f08d`), `src/poc/payload.js`
   (`a3908f32…1de5`), and `src/webkit/arw.js` (`22430ff5…beff`).
 - Plaintext scan of the built ELF found no `breadjs.github.io`,

@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO.parent
 TOOL = REPO / "tools" / "rs_capabilities_v2.py"
+CALIBRATE_TOOL = REPO / "tools" / "rs_calibrate_1442.py"
 SCHEMA_PATH = REPO / "schemas" / "rs-capabilities-v2.schema.json"
 DUMP42 = REPO / "inputs" / "kstuff-dump" / "kernel_data.bin"
 DUMP40 = ROOT / "console-data" / "2026-12-25-fwdump" / "extracted" / "kernel_data.bin"
@@ -40,6 +42,19 @@ def load_validator():
 
 
 rs = load_validator()
+
+
+def load_calibration_tool():
+    spec = importlib.util.spec_from_file_location("rs_calibrate_1442_test", CALIBRATE_TOOL)
+    module = importlib.util.module_from_spec(spec)
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+cal = load_calibration_tool()
+sys.path.insert(0, str(REPO / "tests"))
+import rs_calibrate_1442.synthetic_elf as cal_fixture  # noqa: E402
 
 
 def file_meta(path: Path, rel: str, provenance: str) -> dict:
@@ -134,6 +149,40 @@ def canonical(obj) -> str:
 
 @unittest.skipUnless(LOCAL_DATA, "local kernel dumps and chains files are not present")
 class RsCapabilitiesTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        tmp = tempfile.TemporaryDirectory(dir=REPO / "tests" / "rs_capabilities_v2")
+        cls.addClassCleanup(tmp.cleanup)
+        cls.cal_dir = Path(tmp.name)
+        wk_elf = cal_fixture.build_webkit_elf()
+        k_elf = cal_fixture.build_kernel_elf()
+        wk_facts = cal.scan_facts(
+            "webkit",
+            wk_elf,
+            "synthetic-webkit.elf",
+            cal_fixture.default_webkit_resolutions(),
+        )
+        k_facts = cal.scan_facts("libkernel", k_elf, "synthetic-kernel.elf")
+        wk_raw = cal.pretty_json(wk_facts).encode("utf-8")
+        k_raw = cal.pretty_json(k_facts).encode("utf-8")
+        registry, audit, audit_raw, registry_raw = cal.emit_registry_from_facts(
+            wk_facts, k_facts, wk_raw, k_raw
+        )
+        cls.cal_registry = registry
+        cls.cal_offsets = deepcopy(registry["offsets"])
+        cls.cal_docs = {
+            "calibration-registry": registry,
+            "calibration-facts-webkit": wk_facts,
+            "calibration-facts-libkernel": k_facts,
+            "calibration-audit": audit,
+        }
+        cls.cal_raw = {
+            "calibration-registry": registry_raw,
+            "calibration-facts-webkit": wk_raw,
+            "calibration-facts-libkernel": k_raw,
+            "calibration-audit": audit_raw,
+        }
+
     def setUp(self) -> None:
         self.base = make_manifest()
 
@@ -141,6 +190,55 @@ class RsCapabilitiesTests(unittest.TestCase):
         with self.assertRaises(rs.CapabilityError) as cm:
             rs.validate_manifest(manifest, project_root=ROOT)
         self.assertEqual(cm.exception.code, code, f"{cm.exception.code}: {cm.exception.message}")
+
+    def calibration_manifest(
+        self,
+        raw_overrides: dict[str, bytes] | None = None,
+        provenance_overrides: dict[str, str] | None = None,
+        value_override: object = "__default__",
+        skip_artifact: str | None = None,
+    ) -> dict:
+        tmp = tempfile.TemporaryDirectory(dir=REPO / "tests" / "rs_capabilities_v2")
+        self.addCleanup(tmp.cleanup)
+        directory = Path(tmp.name)
+        raws = deepcopy(self.__class__.cal_raw)
+        if raw_overrides:
+            raws.update(raw_overrides)
+        manifest = deepcopy(self.base)
+        for key, raw in raws.items():
+            if key == skip_artifact:
+                continue
+            path = directory / f"{key}.json"
+            path.write_bytes(raw)
+            rel = path.relative_to(ROOT).as_posix()
+            provenance = "own_source"
+            if provenance_overrides and key in provenance_overrides:
+                provenance = provenance_overrides[key]
+            manifest["artifacts"][key] = {
+                "path": rel,
+                "bytes": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "provenance": provenance,
+            }
+        field = manifest["fields"]["entry.own_14_42_webkit_profile"]
+        field["provenance"] = "own_source"
+        field.pop("status", None)
+        field["level"] = "L2"
+        field["evidence"] = {
+            "artifact": "calibration-registry",
+            "facts": {
+                "webkit": "calibration-facts-webkit",
+                "libkernel": "calibration-facts-libkernel",
+            },
+            "audit": "calibration-audit",
+        }
+        field["value"] = deepcopy(
+            self.__class__.cal_offsets if value_override == "__default__" else value_override
+        )
+        return manifest
+
+    def calibration_raw(self, artifact_key: str, doc: dict) -> bytes:
+        return cal.pretty_json(doc).encode("utf-8")
 
     def test_schema_json_document(self) -> None:
         schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
@@ -156,6 +254,52 @@ class RsCapabilitiesTests(unittest.TestCase):
         self.assertEqual(set(schema["$defs"]["t2_stage_list"]["items"]["enum"]), set(rs.T2_STAGES))
         self.assertEqual(schema["properties"]["t2_reference"]["properties"]["required_by"]["maxItems"], 0)
         self.assertNotIn("ready", schema["properties"])
+        for def_name in ("required_by", "record_by"):
+            self.assertIn("kernel_r5.prek3", schema["$defs"][def_name]["items"]["enum"])
+            self.assertIn("kernel_r4.k1b", schema["$defs"][def_name]["items"]["enum"])
+        self.assertEqual(set(schema["$defs"]["calibration_facts_evidence"]["required"]), {"webkit", "libkernel"})
+        self.assertEqual(
+            schema["$defs"]["calibration_registry_ref"]["const"],
+            {
+                "schema": "rs-calibration-registry/1",
+                "derived": True,
+                "ownCalibration": True,
+                "consoleVerified": False,
+                "layoutProvenance": "inherited-pending-console",
+            },
+        )
+        evidence_props = schema["$defs"]["field"]["properties"]["evidence"]["properties"]
+        self.assertIn("facts", evidence_props)
+        self.assertIn("audit", evidence_props)
+
+    def test_reconciled_layers_stale_fields_and_prek3(self) -> None:
+        schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+        self.assertNotIn("arw.marked_object_target", rs.REQUIRED_FIELDS["arw"])
+        self.assertNotIn("r3.native_call_6arg_proof", rs.REQUIRED_FIELDS["r3"])
+        self.assertIn("arw.read_write_retarget_restore", rs.REQUIRED_FIELDS["arw"])
+        self.assertIn("r3.sysent_arity_check", rs.REQUIRED_FIELDS["r3"])
+        self.assertIn("kernel_r5.prek3", rs.LAYERS)
+        self.assertEqual(rs.LAYERS.index("kernel_r5.prek3"), rs.LAYERS.index("kernel_r4.k1b") + 1)
+        self.assertEqual(rs.LAYER_DEPS["kernel_r5.prek3"], ["kernel_r4.k1b"])
+        self.assertIn("kernel_r5.prek3", rs.LAYER_DEPS["kernel_r5.own_page"])
+        self.assertIn("kernel_r5.prek3", schema["$defs"]["required_by"]["items"]["enum"])
+        self.assertIn("kernel_r5.prek3", schema["$defs"]["record_by"]["items"]["enum"])
+        self.assertEqual(
+            set(rs.REQUIRED_FIELDS["kernel_r5.prek3"]),
+            {
+                "kernel_r5.prek3.walk_check",
+                "kernel_r5.prek3.exec_report",
+                "kernel_r5.prek3.restore_report",
+            },
+        )
+        out = rs.validate_manifest(deepcopy(self.base), project_root=ROOT)
+        blocked = out["computed"]["blocked_by"]
+        self.assertFalse(any("arw.marked_object_target" in r for r in blocked["arw"]))
+        self.assertFalse(any("r3.native_call_6arg_proof" in r for r in blocked["r3"]))
+        self.assertIn("missing:kernel_r5.prek3.walk_check", blocked["kernel_r5.prek3"])
+        self.assertIn("dependency_not_ready:kernel_r4.k1b", blocked["kernel_r5.prek3"])
+        self.assertIn("dependency_not_ready:kernel_r5.prek3", blocked["kernel_r5.own_page"])
+        self.assertFalse(out["computed"]["ready_layers"]["kernel_r5.prek3"])
 
     def test_blocked_manifest_validates_with_all_layers_false_and_digest(self) -> None:
         out = rs.validate_manifest(deepcopy(self.base), project_root=ROOT)
@@ -311,18 +455,8 @@ class RsCapabilitiesTests(unittest.TestCase):
             rs.validate_manifest(m, project_root=ROOT)
         self.assertEqual(cm.exception.code, "DUMP_FIELD_MISMATCH")
 
-        own_artifact = file_meta(ENTRY_FILE, "chains/fontranges-1442/entry-profile.js", "own_source")
-
         def own_entry_manifest(value):
-            m = deepcopy(self.base)
-            m["artifacts"]["entry-own"] = own_artifact
-            field = m["fields"]["entry.own_14_42_webkit_profile"]
-            field["provenance"] = "own_source"
-            field.pop("status", None)
-            field["level"] = "L2"
-            field["evidence"] = {"artifact": "entry-own"}
-            field["value"] = value
-            return m
+            return self.calibration_manifest(value_override=value)
 
         self.assert_reject(
             own_entry_manifest({"wk_ret": "0x2bc4", "wk_capture": "0x2bc4"}),
@@ -336,14 +470,136 @@ class RsCapabilitiesTests(unittest.TestCase):
             own_entry_manifest({"wk_ret": "0x2bc4", "wk_pop_rdi_ret": 0}),
             "PLACEHOLDER",
         )
-        # Without placeholders the manifest is valid (still blocked because the
-        # own entry run field is missing and dependencies are false).
-        out = rs.validate_manifest(
-            own_entry_manifest({"wk_ret": "0x2bc4", "wk_pop_rdi_ret": "0x26d19"}),
-            project_root=ROOT,
-        )
+        # Without placeholders the calibration-bound manifest is valid (still
+        # blocked because the own entry run field is missing and dependencies
+        # are false).
+        out = rs.validate_manifest(self.calibration_manifest(), project_root=ROOT)
         self.assertFalse(out["computed"]["ready_layers"]["entry"])
         self.assertTrue(any("missing:entry.own_entry_run" in r for r in out["computed"]["blocked_by"]["entry"]))
+        self.assertFalse(any("reference_only_pending" in r for r in out["computed"]["blocked_by"]["entry"]))
+
+        # A placeholder-free value that differs from the bound registry offsets
+        # cannot satisfy the calibration field.
+        self.assert_reject(
+            own_entry_manifest({"wk_ret": "0x2bc4", "wk_pop_rdi_ret": "0x26d19"}),
+            "CALIBRATION_MISMATCH",
+        )
+
+    def test_own_webkit_profile_requires_bound_calibration_artifacts(self) -> None:
+        # Missing binding keys/artifacts/provenance are rejected.
+        m = self.calibration_manifest()
+        del m["fields"]["entry.own_14_42_webkit_profile"]["evidence"]["facts"]
+        self.assert_reject(m, "CALIBRATION_BINDING_MISSING")
+
+        m = self.calibration_manifest()
+        del m["fields"]["entry.own_14_42_webkit_profile"]["evidence"]["audit"]
+        self.assert_reject(m, "CALIBRATION_BINDING_MISSING")
+
+        m = self.calibration_manifest()
+        del m["fields"]["entry.own_14_42_webkit_profile"]["evidence"]["facts"]["libkernel"]
+        self.assert_reject(m, "CALIBRATION_BINDING_MISSING")
+
+        m = self.calibration_manifest()
+        del m["artifacts"]["calibration-audit"]
+        self.assert_reject(m, "MISSING_ARTIFACT")
+
+        m = self.calibration_manifest()
+        del m["artifacts"]["calibration-facts-webkit"]
+        self.assert_reject(m, "MISSING_ARTIFACT")
+
+        m = self.calibration_manifest(provenance_overrides={"calibration-audit": "reference_only"})
+        self.assert_reject(m, "PROVENANCE_MISMATCH")
+
+        # The registry artifact alone cannot stand in for facts + audit bindings.
+        m = self.calibration_manifest()
+        m["fields"]["entry.own_14_42_webkit_profile"]["evidence"] = {"artifact": "calibration-registry"}
+        self.assert_reject(m, "CALIBRATION_BINDING_MISSING")
+
+        # Bound offsets must equal registry offsets numerically.
+        m = self.calibration_manifest()
+        m["fields"]["entry.own_14_42_webkit_profile"]["value"]["wk_pop_rdi_ret"] = "0x26d19"
+        self.assert_reject(m, "CALIBRATION_MISMATCH")
+
+        m = self.calibration_manifest()
+        m["fields"]["entry.own_14_42_webkit_profile"]["value"]["extra_key"] = "0x1234"
+        self.assert_reject(m, "CALIBRATION_MISMATCH")
+
+        # The valid bound manifest validates; entry stays blocked by own_entry_run.
+        out = rs.validate_manifest(self.calibration_manifest(), project_root=ROOT)
+        self.assertFalse(out["computed"]["ready_layers"]["entry"])
+        self.assertEqual(out["computed"]["blocked_by"]["entry"], ["missing:entry.own_entry_run"])
+
+    def test_calibration_stale_and_tampered_artifacts_rejected(self) -> None:
+        # Tampered registry boolean without a resealed self-hash.
+        bad_registry = deepcopy(self.cal_docs["calibration-registry"])
+        bad_registry["consoleVerified"] = True
+        m = self.calibration_manifest(
+            raw_overrides={
+                "calibration-registry": self.calibration_raw("calibration-registry", bad_registry)
+            }
+        )
+        self.assert_reject(m, "CALIBRATION_TAMPERED")
+
+        # Resealed registry with a tampered boolean (computed value must stay false).
+        bad_registry = deepcopy(self.cal_docs["calibration-registry"])
+        bad_registry["ownCalibration"] = False
+        core = {k: v for k, v in bad_registry.items() if k != "registrySha256"}
+        bad_registry["registrySha256"] = hashlib.sha256(
+            cal.canonical_json(core).encode("utf-8")
+        ).hexdigest()
+        m = self.calibration_manifest(
+            raw_overrides={
+                "calibration-registry": self.calibration_raw("calibration-registry", bad_registry)
+            }
+        )
+        self.assert_reject(m, "CALIBRATION_TAMPERED")
+
+        # Resealed registry with a changed offset.
+        bad_registry = deepcopy(self.cal_docs["calibration-registry"])
+        bad_registry["offsets"]["wk_pop_rdi_ret"] = "0x999999"
+        core = {k: v for k, v in bad_registry.items() if k != "registrySha256"}
+        bad_registry["registrySha256"] = hashlib.sha256(
+            cal.canonical_json(core).encode("utf-8")
+        ).hexdigest()
+        m = self.calibration_manifest(
+            raw_overrides={
+                "calibration-registry": self.calibration_raw("calibration-registry", bad_registry)
+            }
+        )
+        self.assert_reject(m, "CALIBRATION_TAMPERED")
+
+        # Stale facts file: artifact hash matches the new file, registry factsSha256 does not.
+        bad_facts = deepcopy(self.cal_docs["calibration-facts-webkit"])
+        bad_facts["source"]["bytes"] += 1
+        m = self.calibration_manifest(
+            raw_overrides={
+                "calibration-facts-webkit": cal.pretty_json(bad_facts).encode("utf-8")
+            }
+        )
+        self.assert_reject(m, "CALIBRATION_STALE")
+
+        # Tampered audit file.
+        bad_audit = deepcopy(self.cal_docs["calibration-audit"])
+        bad_audit["entries"]["wk_ret"]["bytes"] = "90"
+        m = self.calibration_manifest(
+            raw_overrides={"calibration-audit": cal.pretty_json(bad_audit).encode("utf-8")}
+        )
+        self.assert_reject(m, "CALIBRATION_STALE")
+
+        # 14.22 source hash inside facts is rejected as stale/foreign before binding.
+        bad_facts = deepcopy(self.cal_docs["calibration-facts-webkit"])
+        bad_facts["source"]["sha256"] = cal.REJECTED_1422_HASHES["webkit"]
+        m = self.calibration_manifest(
+            raw_overrides={
+                "calibration-facts-webkit": cal.pretty_json(bad_facts).encode("utf-8")
+            }
+        )
+        self.assert_reject(m, "CALIBRATION_STALE")
+
+        # Missing console verification cannot be flipped in the manifest either.
+        m = self.calibration_manifest()
+        m["computed"]["ready_layers"]["entry"] = True
+        self.assert_reject(m, "HAND_SET_FLAG")
 
     def test_security_flags_0x17_gate_rejected_but_record_only_accepted(self) -> None:
         m = deepcopy(self.base)
@@ -697,6 +953,141 @@ class RsCapabilitiesTests(unittest.TestCase):
             )
             self.assertEqual(stale.returncode, 3)
             self.assertEqual(json.loads(stale.stderr)["error"]["code"], "STALE_DUMP_VERIFY_JSON")
+
+    def test_layer_gate_mapping_matches_shared_registry_and_fails_closed(self) -> None:
+        registry = rs.GATE_REGISTRY
+        self.assertEqual(registry["schema"], "rs-gate-registry/1")
+        self.assertEqual(len(registry["gates"]), 44)
+        self.assertEqual(set(rs.LAYER_GATES), set(rs.LAYERS))
+        self.assertEqual(set(rs.LAYER_GATE_SCOPE), set(rs.LAYERS))
+        self.assertEqual(set(rs.LAYER_GATE_REQUIRES_OFFSETS), set(rs.LAYERS))
+        for layer, gate in rs.LAYER_GATES.items():
+            self.assertIn(gate, registry["gates"])
+            entry = registry["gates"][gate]
+            self.assertEqual(entry["scope"], rs.LAYER_GATE_SCOPE[layer])
+            self.assertEqual(entry["requires_offsets"], rs.LAYER_GATE_REQUIRES_OFFSETS[layer])
+            for prereq in entry["prerequisites"]:
+                self.assertIn(prereq, registry["gates"])
+        self.assertEqual(rs.LAYER_GATE_MAP, {layer: rs.LAYER_GATES[layer] for layer in rs.LAYERS})
+        out = rs.validate_manifest(deepcopy(self.base), project_root=ROOT)
+        self.assertEqual(out["computed"]["layer_gates"], rs.LAYER_GATE_MAP)
+        self.assertEqual(
+            out["computed"]["gate_registry"],
+            {"schema": "rs-gate-registry/1", "registry_id": "14.42-r231233"},
+        )
+        schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(schema["$defs"]["layer_gate_map"]["const"], rs.LAYER_GATE_MAP)
+        self.assertEqual(schema["$defs"]["gate_registry_ref"]["const"]["schema"], "rs-gate-registry/1")
+
+        cases = []
+        bad = deepcopy(registry)
+        del bad["gates"]["T3"]
+        cases.append((bad, "GATE_REGISTRY_MISSING"))
+        bad = deepcopy(registry)
+        bad["gates"]["T3"]["scope"] = {}
+        cases.append((bad, "GATE_REGISTRY_MISMATCH"))
+        bad = deepcopy(registry)
+        bad["gates"]["K5"]["requires_offsets"] = False
+        cases.append((bad, "GATE_REGISTRY_MISMATCH"))
+        bad = deepcopy(registry)
+        bad["gates"]["K5"]["prerequisites"] = ["K4b", "GHOST"]
+        cases.append((bad, "GATE_REGISTRY_MISSING"))
+        for index, (candidate, code) in enumerate(cases):
+            with self.subTest(index=index):
+                with self.assertRaises(rs.CapabilityError) as cm:
+                    rs.validate_layer_gates(candidate)
+                self.assertEqual(cm.exception.code, code)
+
+    def test_loader_handshake_fields_ready_layer_and_schema_rejections(self) -> None:
+        loader_fields = {
+            "loader.start": ("loader_proof", "L4"),
+            "loader.wrong_hash_refusal_first": ("loader_refusal", "L4"),
+            "loader.begin_commit_server_token": ("loader_proof", "L4"),
+            "loader.result_page_start_marker": ("k5_result", "L4"),
+            "loader.replay_refusal": ("loader_replay", "L4"),
+        }
+        self.assertEqual(set(rs.REQUIRED_FIELDS["loader"]), set(loader_fields))
+        removed_field = "loader." + "nonce" + "_hash_proof"
+        removed_kind = "nonce" + "_proof"
+        self.assertNotIn(removed_field, rs.REQUIRED_FIELDS["loader"])
+        schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+        schema_text = SCHEMA_PATH.read_text(encoding="utf-8")
+        self.assertNotIn(removed_field, schema_text)
+        self.assertNotIn(removed_kind, schema_text)
+        self.assertEqual(
+            set(schema["$defs"]["canonical_loader_fields"]["properties"]), set(loader_fields)
+        )
+        pattern = schema["properties"]["fields"]["propertyNames"]["not"]["pattern"]
+        for name in loader_fields:
+            self.assertEqual(re.search(pattern, name), None, name)
+            pattern_key = "^" + re.escape(name) + "$"
+            self.assertIn(pattern_key, schema["properties"]["fields"]["patternProperties"])
+            allowed = schema["properties"]["fields"]["patternProperties"][pattern_key]["allOf"][1]["properties"]["kind"]["enum"]
+            self.assertEqual(set(allowed), rs.REQUIRED_FIELDS["loader"][name]["kinds"])
+        self.assertIsNotNone(re.search(pattern, removed_field))
+        self.assertIsNotNone(re.search(pattern, "loader.unknown"))
+        self.assertIsNone(re.search(pattern, "entry.own_entry_run"))
+
+        own_artifact = file_meta(NOTICE_FILE, "chains/fontranges-1442/NOTICE.md", "own_console_log")
+        m = self.calibration_manifest()
+        m["artifacts"]["own-evidence"] = own_artifact
+
+        def own_field(kind: str, layers: list[str], level: str = "L3", **extra) -> dict:
+            field = {
+                "kind": kind,
+                "required_by": layers,
+                "provenance": "own_console_log",
+                "level": level,
+                "evidence": {"artifact": "own-evidence"},
+            }
+            field.update(extra)
+            return field
+
+        m["fields"]["entry.own_entry_run"] = own_field("entry_run", ["entry"])
+        m["fields"]["arw.read_write_retarget_restore"] = own_field("arw_run", ["arw"])
+        m["fields"]["r3.sysent_arity_check"] = own_field("sysent_arity", ["r3"], level="L1")
+        m["fields"]["r3.own_run"] = own_field("r3_run", ["r3"])
+        m["fields"]["gpu_abi.t3_lab"] = own_field("gpu_lab", ["gpu_abi"])
+        m["fields"]["gpu_abi.dma_marker"] = own_field("dma_marker", ["gpu_abi"])
+        out = rs.validate_manifest(m, project_root=ROOT)
+        for layer in ("entry", "arw", "r3", "gpu_abi"):
+            self.assertTrue(out["computed"]["ready_layers"][layer], layer)
+            self.assertEqual(out["computed"]["blocked_by"][layer], [])
+        self.assertFalse(out["computed"]["ready_layers"]["kernel_r4.k1a"])
+
+        m_loader = deepcopy(m)
+        for name, (kind, level) in loader_fields.items():
+            m_loader["fields"][name] = own_field(kind, ["loader"], level=level, value="ok")
+        out_loader = rs.validate_manifest(m_loader, project_root=ROOT)
+        self.assertFalse(out_loader["computed"]["ready_layers"]["loader"])
+        self.assertIn("dependency_not_ready:kernel_r5.k4b", out_loader["computed"]["blocked_by"]["loader"])
+
+        def reject(mutated: dict, code: str) -> None:
+            with self.assertRaises(rs.CapabilityError) as cm:
+                rs.validate_manifest(mutated, project_root=ROOT)
+            self.assertEqual(cm.exception.code, code, f"{cm.exception.code}: {cm.exception.message}")
+
+        stale = deepcopy(m_loader)
+        stale["fields"][removed_field] = own_field(removed_kind, ["loader"], level="L4")
+        reject(stale, "STALE_FIELD")
+        stale_kind = deepcopy(m_loader)
+        stale_kind["fields"]["loader.wrong_hash_refusal_first"]["kind"] = removed_kind
+        reject(stale_kind, "STALE_FIELD")
+        bad_kind = deepcopy(m_loader)
+        bad_kind["fields"]["loader.wrong_hash_refusal_first"]["kind"] = "gpu_lab"
+        reject(bad_kind, "KIND_NOT_ALLOWED")
+        unknown = deepcopy(m_loader)
+        unknown["fields"]["loader.unknown_handshake"] = own_field("console_log", ["loader"], level="L4")
+        reject(unknown, "UNKNOWN_LOADER_FIELD")
+        bad_gpu = deepcopy(m)
+        bad_gpu["fields"]["gpu_abi.t3_lab"]["kind"] = "arw_run"
+        reject(bad_gpu, "KIND_NOT_ALLOWED")
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_registry = Path(tmp) / "bad.json"
+            bad_registry.write_text("{}", encoding="utf-8")
+            with self.assertRaises(rs.CapabilityError) as cm:
+                rs.load_gate_registry(bad_registry)
+            self.assertEqual(cm.exception.code, "GATE_REGISTRY_INVALID")
 
 
 if __name__ == "__main__":

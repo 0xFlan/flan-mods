@@ -190,9 +190,15 @@ chain with `bad_pmurl`.
 
 Record the page-open time, open the page on the PS5, and watch these items:
 
-1. The page log shows the chain and then the elfldr handoff. Script URLs have
-   no `?v=` query strings, so the cached page and LAN page match AppCache
-   keys.
+1. The El Nino 14.42 interim baseline terminal shows a dark generic page
+   titled `El Nino 14.42 Full Jailbreak — interim baseline`. The first log
+   lines are the El Nino credit (`El Nino 14.42 Full Jailbreak — interim
+   baseline — El Nino chain by BreadJS, Ascend & GK1899 (GPL-3.0)`) and the
+   component credit line (autoloader by eymenhuda; Payload Manager by itsPLK;
+   elfldr by ps5-payload-dev). Curated milestones follow; only major
+   milestones show. The terminal then reports Payload Manager completion and
+   the elfldr handoff. Script URLs have no `?v=` query strings, so the cached
+   page and LAN page match AppCache keys.
 2. One compact `#rs-result` row appears. Expect `stage=handoff`, `ok=true`,
    the local URI, `entry_ms`, and `handoff_ms`.
    - On HTTP, `probe_ok=true` with a probe attempt count means elfldr answered
@@ -253,7 +259,7 @@ $PY retail-stack/tools/rs_jb_tile.py --host "$CONSOLE_IP" setup
 ```
 
 The tool pins local installer size `2,770,176` bytes and SHA-256
-`ae184e9d9928980c1aee5d2256d381ec603e46469609ead5b258cb1c9fbe21c1`, and
+`5e40715d30efc5e209e3cf086262ee26c82a312a745db4dda06f57eaaaec8aa8`, and
 also checks the build sidecar
 `retail-stack/build/jailbreak-1442/autoloader/rs-elnino-autoloader.elf.sha256`.
 It uploads through pldmgr, verifies the remote slot hash, refuses a stale
@@ -298,9 +304,12 @@ Then test one-tap offline cold boot:
    network service should be needed after install.
 2. Full power-off, wait at least 30 s, then boot.
 3. Tap the `ELNA00001` tile once.
-4. The cached page must run the chain and hand off to the local autoloader.
-   The page log and one `#rs-result` row confirm the page step. On-screen
-   pldmgr/payload activity confirms the rest.
+4. The cached El Nino interim baseline page must run the chain and hand off
+   to the local autoloader. The credit header, milestone logs, one `#rs-result`
+   row, and the Payload Manager completion copy (with offline cold-boot tile
+   guidance) confirm the page step. On-screen pldmgr/payload activity confirms
+   the rest. The wrapper page does not install the tile; the Session 4
+   installer already created `ELNA00001`.
 5. If the PS5 network is on, reconnect the PC and check pldmgr and the stack
    with `rs_jb_stage.py --host "$CONSOLE_IP" status` and
    `rs_jb_bench.py probe --host "$CONSOLE_IP" --json`. If the PS5 network is

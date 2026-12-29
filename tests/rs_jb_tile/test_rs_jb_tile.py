@@ -269,7 +269,7 @@ class TileToolTests(unittest.TestCase):
         self.assertEqual(REAL_INSTALLER_SIZE, 2770176)
         self.assertEqual(
             REAL_INSTALLER_SHA256,
-            "ae184e9d9928980c1aee5d2256d381ec603e46469609ead5b258cb1c9fbe21c1",
+            "5e40715d30efc5e209e3cf086262ee26c82a312a745db4dda06f57eaaaec8aa8",
         )
         if REAL_INSTALLER_PATH.is_file():
             info = tile.validate_installer(

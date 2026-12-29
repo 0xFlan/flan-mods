@@ -353,6 +353,50 @@ TEST(rsBrowserFiltersAndShowsUpdateState) {
     CHECK(test::shows("ERROR: Request denied"));
 }
 
+TEST(rsBrowserFilterKeepsQueuedStatusAndInstalledUpdate) {
+    test::start();
+    const CatalogDef defs[] = {
+        {"alpha", "Alpha", "Tester", "1.0.0", "decl", "decl", "Available decl", "", "", "",
+         RS_CATALOG_KIND_DECL, RS_CATALOG_STATE_AVAILABLE, 100},
+        {"beta", "Beta", "Tester", "1.0.0", "decl", "decl", "Other decl", "", "", "",
+         RS_CATALOG_KIND_DECL, RS_CATALOG_STATE_AVAILABLE, 200},
+    };
+    std::vector<uint8_t> storage = make_catalog_block(defs, 2);
+    attach_catalog(storage, 2);
+    choose_browser();
+    test::press(buttons::cross);
+    test::press(buttons::cross);
+    SharedBlock *shared = test::game.host.shared;
+    CHECK_EQUAL(static_cast<int32_t>(shared->browserRequestAction), 1);
+    CHECK(std::strcmp(shared->browserRequestId, "alpha") == 0);
+    const uint32_t sequence = shared->browserRequestSequence;
+    /* The loader marks the mapped entry queued before it acknowledges. */
+    w32(storage, RS_CATALOG_RECORDS_OFF + 44, RS_CATALOG_STATE_QUEUED);
+    shared->browserAckSequence = sequence;
+    shared->browserAckStatus = SharedBlock::browserStatusOk;
+    test::frame();
+    CHECK(test::shows("Queued "));
+    CHECK(test::shows("ACCEPT: QUEUED"));
+
+    /* Filter changes keep the queued message and do not send a new request. */
+    test::press(buttons::r1);
+    CHECK(test::shows("FILTER: INSTALLED"));
+    CHECK(test::shows("Queued "));
+    CHECK_EQUAL(static_cast<int32_t>(shared->browserRequestSequence), static_cast<int32_t>(sequence));
+    test::press(buttons::l1);
+    CHECK(test::shows("FILTER: ALL"));
+    CHECK(test::shows("Queued "));
+    CHECK(test::shows("QUEUED"));
+    CHECK_EQUAL(static_cast<int32_t>(shared->browserRequestSequence), static_cast<int32_t>(sequence));
+
+    /* When the host worker finishes, the loader updates the block state. */
+    w32(storage, RS_CATALOG_RECORDS_OFF + 44, RS_CATALOG_STATE_INSTALLED);
+    test::frame();
+    CHECK(test::shows("Installed "));
+    CHECK(test::shows("INSTALLED"));
+    CHECK(!test::shows("QUEUED"));
+}
+
 TEST(rsBrowserSafeModeBlocksStage) {
     test::start();
     const CatalogDef defs[] = {

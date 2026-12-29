@@ -14,14 +14,18 @@ mod kind is unsupported.
 
 | Path | Purpose |
 | --- | --- |
-| `rs-modbrowser` | CLI entry point: `validate`, `list`, `install`, `mailbox`. |
+| `rs-modbrowser` | CLI entry point: `validate`, `list`, `install`, `mailbox`, `watch`. |
 | `modbrowser.py` | Catalog parser, HTTPS downloader, verifier, installer, mailbox consumer. |
+| `console.py` | Host FTP mailbox worker: installs pending stage markers on the console and writes installed stamps. |
+| `pc_convert.py` | Host-only VIModLoader ZIP to `rs-pcmod/1` conversion adapter and VISE/vehicle gates. |
 | `rs-modbrowser-remote` | CLI entry point for remote source browse/collect/import. |
 | `remote.py` | HTTPS-only Nexus, GitHub topic and catalog feed browser. |
 | `sources.example.json` | Example remote source config (`rs-modbrowser-sources/1`). |
 | `catalog.example.json` | Valid example catalog with all five kinds. |
 | `run_tests.sh` | Runs the unittest suite. |
 | `tests/test_modbrowser.py` | Unit tests with a local HTTPS test server. |
+| `tests/test_console.py` | Tests for the FTP mailbox worker, conversion flow and VIModLoader tree mapping. |
+| `tests/test_pc_convert.py` | Adapter, gate and manifest validation tests. |
 | `tests/fixtures/` | Test-only self-signed certificate and key. |
 
 ## Catalog format (`rs-modbrowser-catalog/2`)
@@ -91,9 +95,19 @@ mod kind is unsupported.
 - `vehicle_pack` files are not extracted and no file in any kind is run.
   VIModLoader reads the raw vehicle pack files and converts the models on the
   console.
-- `vimod` archives are staged as-is for the VIModLoader backend. Upload the
-  verified zip through the VIModLoader mods page, or extract it on the host
-  and copy the mod's files to `/data/GTAVI-MODS` as its README describes.
+- `vimod` archives are staged as-is by the local `install` command. The
+  mailbox worker extracts the selected files, converts them on the host to an
+  `rs-pcmod/1` package, verifies it, and uploads `/data/rs/staged/<id>.pcm`.
+  Converted packages with script/plugin roles, VISE paths or VISE imports
+  fail with `NEEDS_VISE`. Entries with a `vise` requirement token (including
+  forms such as `vise.luau`, `vise1`, `vise>=1.1` or `VISE 1.1.0`) also fail
+  with `NEEDS_VISE` before download.
+- `vehicle_pack` entries fail with `UNSUPPORTED_VEHICLE_PACK` before download
+  until a vehicle converter is available. A `vimod` archive that contains a
+  vehicle-pack layout is rejected with `UNSUPPORTED_VEHICLE_PACK` during
+  conversion. No raw files are uploaded for new `vimod` or `vehicle_pack`
+  installs. A gated request keeps its mailbox marker and is retried on later
+  watch cycles until support exists.
 
 ### Entry fields
 
@@ -145,17 +159,23 @@ Rules enforced by `validate`:
 # Install every pending loader mailbox request (<id>.stage) and remove markers
 ./tools/modbrowser/rs-modbrowser mailbox catalog.json \
   --mailbox /path/to/console/data/rs/mailbox --target ./staging
+
+# Background worker: watch the console mailbox over anonymous FTP and install
+./tools/modbrowser/rs-modbrowser watch catalog.json \
+  --host 192.168.4.103 --target ./staging --interval 2
 ```
 
-Add `--json` to `validate`, `list`, `install` or `mailbox` for one JSON
-object. Errors use `error CODE: message` on stderr, or
+Add `--json` to `validate`, `list`, `install`, `mailbox` or `watch` for one
+JSON object per cycle. Errors use `error CODE: message` on stderr, or
 `{"ok":false,"error":{"code":...,"message":...}}` on stdout with `--json`.
 
 Exit codes: `0` success, `1` usage error, `2` catalog, download or validation
 failure, `4` local file I/O failure. `mailbox` accepts only regular
 `<id>.stage` files containing `action=stage\nid=<id>\n`, ignores other files,
-and removes a marker only after its install succeeds. Remote browsing is in
-[`docs/REMOTE-MOD-SOURCES.md`](../../docs/REMOTE-MOD-SOURCES.md).
+and removes a marker only after its install succeeds. `watch` uses the same
+marker validation and also accepts `--ftp-port` (default `2121`), `--once`
+to process one cycle, and `--interval` (default `2` seconds). Remote browsing
+is in [`docs/REMOTE-MOD-SOURCES.md`](../../docs/REMOTE-MOD-SOURCES.md).
 
 `list` includes `id`, `name`, `version`, `author`, `summary`, `kind`, total
 `size`, `runtime`, `requires`, `signature`, `source_page`, `filename`,
@@ -219,35 +239,66 @@ same-origin redirects and rejected non-allowlisted/non-HTTPS redirects,
 size/hash checks, oversize and timeout handling,
 validator and zip rejection, atomic file and directory replacement, keeping
 the previous install on failure, installed-state, mailbox markers and CLI
-output. The suite has 41 tests: 25 installer, 14 remote and 2 mailbox. No mod
-code is executed.
+output. The suite has 70+ tests covering the installer, remote sources,
+mailbox, host-side conversion, VISE/vehicle gates, FTP worker and tree
+mapping. No mod code is executed.
 
 ## Console catalog and mailbox workflow
 
-This tool only stages verified files on the computer. It does not touch the
-console, the FTP server, Payload Manager or the menu.
+`rs-modbrowser watch` runs on the computer and talks to the console over
+anonymous FTP port 2121. It downloads every pending mailbox request with the
+same HTTPS, size, SHA-256 and format checks as `install`, uploads the real
+install files to the console, writes `/data/rs/staged/<id>.installed`, reads
+the stamp back, and removes `/data/rs/mailbox/<id>.stage` only after all
+steps succeed. A failed request stays in the mailbox and is retried on the
+next cycle. The worker keeps running when the game menu is closed.
 
-The console loader reads local catalog files in `/data/rs/catalog/` (up to 16
-files, 512 KiB each, 32 merged entries), builds one bounded `RsCatalogBlock`,
-and lists every kind in **Flan Mod Menu → Mods → Browse mods**. The core has
-no file or network I/O. Staging an entry sends a small request through
-`SharedBlock`; the resident loader checks the id against the catalog, refuses
-safe mode, and writes `/data/rs/mailbox/<id>.stage` atomically. The loader
-detects `INSTALLED`/`UPDATE` state from `/data/rs/staged/` and keeps the
-offline `/data/rs/mods/*.json` path unchanged.
+Install map on the console:
+
+| `kind` | Console files |
+| --- | --- |
+| `decl` | `/data/rs/mods/<id>.json` |
+| `pcm` | `/data/rs/staged/<id>.pcm` |
+| `rsmod` | `/data/rs/staged/<id>.rsmod` |
+| `vimod` | `/data/rs/staged/<id>.pcm` (converted host-side from the selected VIModLoader files; Kerosene strips `mods/`; Homestead keeps `homestead.dll` and `Homestead/`; Fight Club picks the nested VODKA zip and keeps `fight_club.dll` and `FightClub/`; SuperGTA and VI Emotes are rejected with `NEEDS_VISE`) |
+| `vehicle_pack` | None: rejected with `UNSUPPORTED_VEHICLE_PACK` until a converter exists |
+
+The stamp is text: `schema=rs-installed/1`, `id=`, `version=`, `kind=`,
+`sha256=` (or `-` for multi-file packs). New `vimod` stamps also contain
+`pcm_sha256=` and `pcm_size=` for the converted package.
+
+Before skipping a `vimod` install as current, the worker requires the
+recorded package hash and size, checks the remote `.pcm` size, and for files
+up to 2 MiB reads the `.pcm` back and compares its SHA-256. For larger `.pcm`
+files the remote readback is not used; the worker checks the size and the
+conversion hash recorded in the stamp. The loader verifies the package
+header, manifest CRC and matching manifest id before showing `INSTALLED`, and
+the PC-mod planner/runtime verifies the full package before loading. Older
+raw VIModLoader stamps have no converted-package fields, so the next stage
+request reconverts them; existing `/data/GTAVI-MODS` files are left in place.
+
+The loader treats a matching stamp as `INSTALLED` for `vimod` only when
+`/data/rs/staged/<id>.pcm` has a valid header/manifest for the same id; raw
+`/data/GTAVI-MODS` files alone are not installed. It marks `UPDATE`
+when the catalog version differs, and refreshes the mapped catalog block
+about once per second. The core copies block state
+into the open browser each frame, so a queued row changes to `INSTALLED`
+without closing the menu or changing filters. Filter changes keep the queued
+message and do not send another stage request. The existing offline
+`/data/rs/mods/*.json` path is unchanged. The console still has no network
+code.
 
 Host workflow:
 
 1. `rs-modbrowser-remote collect --out catalog/remote.json` browses HTTPS
    sources (Nexus discovery links, GitHub topics with release asset digests,
    strict catalog feeds). Validate with `rs-modbrowser validate`.
-2. Copy catalog JSON to `/data/rs/catalog/` on the console with the existing
-   LAN/FTP tools.
-3. Stage mods in the console browser, then run `rs-modbrowser mailbox` against
-   the console mailbox folder to download, verify and stage the requests.
-4. Transfer the staged files to the console: `decl` to `/data/rs/mods/`,
-   `pcm`/`rsmod` to `/data/rs/staged/`, and `vimod`/`vehicle_pack` to the
-   VIModLoader `/data/GTAVI-MODS` layout (see `docs/ALL-MODS-SUPPORT.md`).
-
-No console network code exists. The console browser, catalog loader and
-mailbox are host-tested, not yet tested on a console.
+2. Copy catalog JSON to `/data/rs/catalog/` on the console.
+3. Start the worker on the computer and keep it running:
+   `python3.11 tools/modbrowser/rs-modbrowser watch catalog/mods.json --host <console-ip> --target ./staging`.
+   Use a separate `--target` folder per worker; a lock file prevents two
+   workers from using the same folder. Existing downloaded files in the
+   target folder are reused after verification.
+4. Stage a mod in **Flan Mod Menu → Mods → Browse mods**. The loader writes
+   the marker; the worker installs it in the background, and the open menu
+   updates to `INSTALLED`.

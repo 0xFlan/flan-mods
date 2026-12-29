@@ -9,6 +9,8 @@
 #include <string>
 #include <utility>
 
+#include "pcm_exceptions.hpp"
+
 namespace pcm {
 
 const PcmJsonValue* PcmJsonValue::find(const char* key) const {
@@ -27,11 +29,15 @@ namespace {
 
 void set_error(std::string* err, const char* message) {
   if (err != nullptr) {
+#if PCM_HAS_EXCEPTIONS
     try {
       *err = message;
     } catch (...) {
       // Error text is optional; never let it escape the API.
     }
+#else
+    *err = message;
+#endif
   }
 }
 
@@ -430,7 +436,9 @@ class Parser {
 
 PcmStatus pcm_json_parse(const uint8_t* data, size_t size, PcmJsonValue& out,
                          std::string* err, size_t max_values) {
+#if PCM_HAS_EXCEPTIONS
   try {
+#endif
     out = PcmJsonValue{};
     if (data == nullptr) {
       set_error(err, "json: null data");
@@ -464,6 +472,7 @@ PcmStatus pcm_json_parse(const uint8_t* data, size_t size, PcmJsonValue& out,
     }
     out = std::move(parsed);
     return PcmStatus::Ok;
+#if PCM_HAS_EXCEPTIONS
   } catch (const std::bad_alloc&) {
     set_error(err, "json: out of memory");
     out = PcmJsonValue{};
@@ -473,6 +482,7 @@ PcmStatus pcm_json_parse(const uint8_t* data, size_t size, PcmJsonValue& out,
     out = PcmJsonValue{};
     return PcmStatus::Internal;
   }
+#endif
 }
 
 }  // namespace pcm

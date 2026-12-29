@@ -17,6 +17,9 @@ int32_t bodies[fitness::skills];
 bool keepsTraining;
 bool hasNoBreaks;
 bool keepsBody;
+bool keepsBond;
+bool holdsBond;
+int32_t heldBond;
 uint32_t wantedBodies[fitness::people * fitness::skills]; /* what was set, plus 1; 0 is left to the game */
 
 constexpr const char *personNames[] = {"Lucia", "Jason", nullptr};
@@ -87,16 +90,49 @@ void finish(bool worked, const char *done) {
     look();
 }
 
-void applyBond() {
+bool setBond(int32_t wanted) {
     static Task settling;
-    static int32_t wanted;
-    wanted = bondLevel;
     bool worked = fitness::changeRelationship(wanted);
     if (worked) {
         settling.cancel();
-        settling = Scheduler::later({.frames = 10}, [] { fitness::settleRelationship(wanted); });
+        settling = Scheduler::later({.frames = 10}, [wanted] { fitness::settleRelationship(wanted); });
     } else {
         worked = fitness::setRelationship(wanted);
+    }
+    return worked;
+}
+
+/* The story lowers the relationship now and then; put it back. */
+void holdBond() {
+    if (!keepsBond) {
+        holdsBond = false;
+        return;
+    }
+    const int32_t now = fitness::relationship();
+    if (now < 0) {
+        return;
+    }
+    if (!holdsBond) {
+        heldBond = now;
+        holdsBond = true;
+        return;
+    }
+    if (now != heldBond) {
+        setBond(heldBond);
+    }
+}
+
+void bondLockChanged() {
+    holdsBond = false;
+}
+
+void applyBond() {
+    const bool worked = setBond(bondLevel);
+    if (worked && keepsBond) {
+        heldBond = bondLevel;
+        holdsBond = true;
+    } else if (worked) {
+        holdsBond = false;
     }
     showHelp(worked ? "Relationship changed. If the game does not show it, save and load that save."
                     : "The game does not let it change now. Try again later.");
@@ -177,6 +213,9 @@ void frame() {
     if (keepsBody) {
         holdBodies();
     }
+    if (keepsBond) {
+        holdBond();
+    }
     if (!keepsTraining && !hasNoBreaks) {
         return;
     }
@@ -196,6 +235,7 @@ constexpr Setting settings[] = {
     {"fitness_keeps_training", keepsTraining, false},
     {"fitness_no_breaks", hasNoBreaks, false},
     {"fitness_keeps_body", keepsBody, true},
+    {"fitness_keeps_bond", keepsBond, false},
     {"fitness_bodies", wantedBodies},
 };
 
@@ -211,6 +251,10 @@ constexpr Item items[] = {
         .icon(icons::heart)
         .about("Press Cross to use it. It is part of the story, and of your save.")
         .onConfirm(applyBond)
+        .needs(needs<fitness::relationshipNeeds>),
+    Toggle("Keep relationship", keepsBond)
+        .about("Sets the relationship back when the story lowers it.")
+        .onChange(bondLockChanged)
         .needs(needs<fitness::relationshipNeeds>),
     Section("Person"),
     Choice("Person", person, personNames).icon(icons::person).about("For the rows below.").onChange(look),

@@ -1,7 +1,9 @@
 # All-mod support on retail PS5
 
-Date: 2026-12-28. Status: host path built and tested offline; **not tested on
-the console** (the console is unreachable).
+Date: 2026-12-28. Status: browser, catalog, mailbox and background host FTP
+worker built; Fight Club VI and Real Vehicles Pack installed on the console by
+the worker. VIModLoader runtime testing with the game still has its own
+safety gate.
 
 ## Decision
 
@@ -81,7 +83,30 @@ Use the host tool:
 python3.11 tools/modbrowser/rs-modbrowser validate catalog/mods.json
 python3.11 tools/modbrowser/rs-modbrowser install catalog/mods.json real-vehicles-pack --target ./staging
 python3.11 tools/modbrowser/rs-modbrowser list catalog/mods.json --target ./staging
+
+# Background worker for the console browser: installs mailbox requests over FTP
+python3.11 tools/modbrowser/rs-modbrowser watch catalog/mods.json \
+  --host 192.168.4.103 --target ./staging --interval 2
 ```
+
+The worker installs confirmed files directly on the console:
+
+- `decl`: `/data/rs/mods/<id>.json`
+- `pcm` / `rsmod`: `/data/rs/staged/<id>.pcm` or `.rsmod`
+- `vimod`: selected VIModLoader files under `/data/GTAVI-MODS` (Kerosene
+  strips `mods/`; Homestead copies `homestead.dll` and `Homestead/`; SuperGTA
+  copies `mods/` and `packages/` under `SuperGTA/`; VI Emotes copies
+  `plugins/` and `scripts/` under `VI-Emotes/`; Fight Club picks the nested
+  VODKA zip and copies `fight_club.dll` and `FightClub/`; generic zips keep
+  their top-level payload or `MODS/` files)
+- `vehicle_pack`: raw files under `/data/GTAVI-MODS/<catalog file name>`
+  (for example `Real Vehicles Pack/levels.o6tail.part1`)
+
+After all uploads succeed, the worker writes
+`/data/rs/staged/<id>.installed` and reads it back, then removes
+`/data/rs/mailbox/<id>.stage`. A failure keeps the marker for retry. The
+loader sees the stamp as `INSTALLED` (or `UPDATE` for a version mismatch) and
+refreshes the open browser about once per second.
 
 Install layout under `--target`:
 
@@ -117,11 +142,15 @@ VIModLoader's own README warns of crashes and kernel panic, mostly when the
 loader is sent, and says to back up saves first. Our hard rule is no kernel
 panic. Therefore:
 
-1. Nothing was sent to the console in this change. The console is unreachable.
-2. The host staging and checks are verified; console behavior is not.
-3. Before any console test: back up story saves, close GTA VI, use a fresh
-   boot, test one small `vimod` (Kerosene) first, and keep Real Vehicles Pack
-   for a separate step with at least 1 GiB free. Any crash or panic is NO-GO.
+1. The background FTP worker installs mod files only. It does not send the
+   VIModLoader ELF or start the game.
+2. Catalog, mailbox and Fight Club VI + Real Vehicles Pack file install are
+   tested on the console. VIModLoader runtime behavior with a mod still needs
+   the safety gate below.
+3. Before any VIModLoader runtime test: back up story saves, close GTA VI, use
+   a fresh boot, test one small `vimod` (Kerosene) first, and keep Real
+   Vehicles Pack for a separate step with at least 1 GiB free. Any crash or
+   panic is NO-GO.
 
 ## Remaining gaps
 
@@ -131,9 +160,13 @@ panic. Therefore:
   catalog kind for them yet because no working runtime exists.
 - The `pcm` and `rsmod` routes need console runtime work. PC mods listed as
   `vimod` and `vehicle_pack` use VIModLoader today.
-- The console full-screen browser, loader catalog block and mailbox are
-  implemented and host-tested, but not tested on a console (console
-  unreachable). The host mock and console renderer both list all five kinds;
-  staging writes `/data/rs/mailbox/<id>.stage` for the host tool to consume.
-- The console has no network downloader; remote browsing is host-side via
-  `rs-modbrowser-remote` (`docs/REMOTE-MOD-SOURCES.md`).
+- The console full-screen browser, loader catalog block, mailbox and
+  background FTP worker are implemented. The browser, catalog, mailbox and
+  Fight Club VI + Real Vehicles Pack file installs work on the console; the
+  live `QUEUED` -> `INSTALLED` refresh needs the updated payload to be
+  relaunched. The host
+  mock and console renderer both list all five kinds; staging writes
+  `/data/rs/mailbox/<id>.stage` for the host worker to consume.
+- The console has no network downloader; downloads and remote browsing are
+  host-side via `rs-modbrowser watch` and `rs-modbrowser-remote`
+  (`docs/REMOTE-MOD-SOURCES.md`).

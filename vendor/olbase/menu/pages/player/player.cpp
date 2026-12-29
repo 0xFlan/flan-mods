@@ -1,6 +1,7 @@
 #include "player/player.hpp"
 
 #include "common/common.hpp"
+#include "player/criminal.hpp"
 #include "player/moves.hpp"
 
 using namespace ol;
@@ -309,6 +310,9 @@ constexpr Item items[] = {
         .needs(needs<menu::addresses::pedMeters, menu::natives::pedSetFocus, values::entityId>),
     Toggle("Endless breath", endlessBreath).needs(needs<menu::natives::pedMaxBreath>),
     Section("Police"),
+    Submenu("Criminal profile", criminalPage)
+        .icon(icons::skull)
+        .about("Change the profile of Jason or Lucia, and keep it from going down."),
     Toggle("Never wanted", neverWanted).icon(icons::star).needs(needs<Player::wantedNeeds>),
     Number("Wanted level", wantedStars, starRange, " stars")
         .about("Press Cross to use it. Missions may set their own.")

@@ -51,6 +51,18 @@ struct Host {
     const void *rsCatalog; /* RsCatalogBlock in the mapped region, or nullptr */
     size_t rsCatalogSize;
     uint32_t rsCatalogCount;
+
+    /* RetailStack PC-mod plan additions (appended; the loader fills them). */
+    const void *rsPcMods; /* RsPcModsBlock in the mapped region, or nullptr */
+    size_t rsPcModsSize;
+    uint32_t rsPcModsCount;
+    uint32_t rsPcModsFlags; /* RS_PCMODS_FLAG_* */
+
+    /* RetailStack PC-mod guest image descriptors (appended; the loader fills them). */
+    const void *rsPcGuest; /* RsPcModsGuestBlock in the mapped region, or nullptr */
+    size_t rsPcGuestSize;
+    uint32_t rsPcGuestCount;
+    uint32_t rsPcGuestFlags; /* must be 0 for guest v1 */
 };
 
 /* The table given to startCore, or nullptr before it. */

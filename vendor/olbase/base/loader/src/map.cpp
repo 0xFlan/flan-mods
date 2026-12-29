@@ -5,13 +5,16 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstring>
 #include <memory>
 #include <span>
 #include <string>
 #include <vector>
 
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <ps5/kernel.h>
@@ -28,9 +31,15 @@
 #include "ol_version.hpp"
 #include "ui_images.hpp"
 
+#include "pcm_layout.hpp"
+#include "pcm_package.hpp"
 #include "rs/rs_catalog_loader.hpp"
 #include "rs/rs_loader_guard.hpp"
 #include "rs/rs_mod_loader.hpp"
+#include "rs/rs_pcmod_install.hpp"
+#include "rs/rs_pcmod_plan.hpp"
+#include "rs_pcmods_block.h"
+#include "rs_pcmods_guest_block.h"
 #include "rs_api.h"
 #include "rs_catalog_block.h"
 #include "rs_mods_block.h"
@@ -43,7 +52,8 @@ namespace {
  * for the game. */
 constexpr size_t mostMemory = 0x350000;
 static_assert(image::memorySize + sizeof(Host) + sizeof(SharedBlock) + sizeof artwork::headerData +
-                      sizeof artwork::footerData + RS_MODS_BLOCK_MAX_BYTES + RS_CATALOG_BLOCK_MAX_BYTES <
+                      sizeof artwork::footerData + RS_MODS_BLOCK_MAX_BYTES + RS_CATALOG_BLOCK_MAX_BYTES +
+                      RS_PCMODS_BLOCK_MAX_BYTES + sizeof(RsPcModsGuestBlock) <
                   mostMemory,
               "the menu needs more memory than the game has: make its arrays or images smaller");
 
@@ -78,9 +88,12 @@ struct Layout {
     size_t footer;
     size_t mods;
     size_t catalog;
+    size_t pcmods;
+    size_t guest;
     size_t size;
 
-    static Layout of(const Game &game, size_t settingsSize, size_t modsSize, size_t catalogSize) {
+    static Layout of(const Game &game, size_t settingsSize, size_t modsSize, size_t catalogSize,
+                     size_t pcmodsSize, size_t guestSize) {
         RegionPlan plan(image::memorySize);
         Layout at = {};
         at.host = plan.reserve(sizeof(Host));
@@ -92,6 +105,8 @@ struct Layout {
         at.footer = plan.reserve(sizeof artwork::footerData);
         at.mods = plan.reserve(modsSize);
         at.catalog = plan.reserve(catalogSize);
+        at.pcmods = plan.reserve(pcmodsSize);
+        at.guest = plan.reserve(guestSize);
         at.size = plan.pages();
         return at;
     }
@@ -122,6 +137,11 @@ struct Plan {
     uint32_t modFlags = 0;
     std::vector<uint8_t> catalog; /* RsCatalogBlock image for the region */
     uint32_t catalogCount = 0;
+    std::vector<uint8_t> pcmods; /* RsPcModsBlock image for the region */
+    uint32_t pcmodsCount = 0;
+    uint32_t pcmodsFlags = 0;
+    std::vector<uint8_t> guest; /* RsPcModsGuestBlock image for the region */
+    uint32_t guestCount = 0;
 };
 
 /* Whether a slot address lies on a mapped, readable and non-executable page of the game. The loader writes slots
@@ -255,6 +275,18 @@ std::unique_ptr<Host> hostFor(const Game &game, const Plan &plan, uint64_t regio
         host->rsCatalogSize = plan.catalog.size();
     }
     host->rsCatalogCount = plan.catalogCount;
+    if (!plan.pcmods.empty()) {
+        host->rsPcMods = reinterpret_cast<const void *>(region + at.pcmods);
+        host->rsPcModsSize = plan.pcmods.size();
+    }
+    host->rsPcModsCount = plan.pcmodsCount;
+    host->rsPcModsFlags = plan.pcmodsFlags;
+    if (!plan.guest.empty()) {
+        host->rsPcGuest = reinterpret_cast<const void *>(region + at.guest);
+        host->rsPcGuestSize = plan.guest.size();
+    }
+    host->rsPcGuestCount = plan.guestCount;
+    host->rsPcGuestFlags = 0;
     return host;
 }
 
@@ -280,6 +312,12 @@ std::vector<uint8_t> regionFor(const Game &game, Plan &plan, uint64_t region) {
     }
     if (!plan.catalog.empty()) {
         std::ranges::copy(plan.catalog, bytes.begin() + static_cast<ptrdiff_t>(at.catalog));
+    }
+    if (!plan.pcmods.empty()) {
+        std::ranges::copy(plan.pcmods, bytes.begin() + static_cast<ptrdiff_t>(at.pcmods));
+    }
+    if (!plan.guest.empty()) {
+        std::ranges::copy(plan.guest, bytes.begin() + static_cast<ptrdiff_t>(at.guest));
     }
     put(bytes, at.shared, *shared);
     put(bytes, at.header, artwork::headerData);
@@ -479,6 +517,44 @@ Memory takeMemory(const Game &game, Room &room, const Slot &pad, uint64_t system
     return memory;
 }
 
+/* Lets the game ask for raw read-write memory of its own, without changing any protection. */
+Memory takeMemoryRaw(const Game &game, Room &room, const Slot &pad, uint64_t systemCall, size_t size) {
+    Memory memory;
+    const MachineCode routine = memoryStubRaw(pad.routine, room.requestAddress(), systemCall, size);
+    if (routine.empty()) {
+        log("memory: the raw routine was refused for ", Hex{size}, " bytes");
+        return memory;
+    }
+    log("memory: about to put a raw routine of ", routine.size(), " bytes at ", Hex{room.address()});
+    if (!room.fill(routine)) {
+        log("memory: the raw routine could not be placed");
+        memory.isRoomClean = room.clear();
+        return memory;
+    }
+    const bool isHooked = replaceDirectly(game.process, pad.address, pad.routine, room.address());
+    const MemoryRequest request = isHooked ? waitForMemory(game, room) : MemoryRequest{};
+    const bool isUnhooked = resetSlot(game, pad, room.address());
+    if (game.process.isGone()) {
+        log("memory: the game ended at raw stage ", request.stage);
+        memory.isRoomClean = false;
+        return memory;
+    }
+    const bool isLeft = isUnhooked && waitUntilLeft(room);
+    const MemoryRequest last = room.request().value_or(request);
+    memory.isTaken = last.stage >= MemoryRequest::Fills && last.region % pageSize == 0;
+    memory.isRoomClean = isLeft && room.clear();
+    if (memory.isRoomClean) {
+        stage("room-clean");
+    }
+    log("memory: raw hooked ", isHooked ? "yes" : "NO", ", stage ", last.stage, ", region ", Hex{last.region},
+        ", unhooked ", isUnhooked ? "yes" : "NO", ", left ", isLeft ? "yes" : "NO", ", room clean ",
+        memory.isRoomClean ? "yes" : "NO");
+    if (last.stage == MemoryRequest::Done && last.region != 0 && last.region % pageSize == 0 && last.protectResult == 0) {
+        memory.region = last.region;
+    }
+    return memory;
+}
+
 /* Puts the whole menu into the new memory and makes its code executable. Returns what went wrong, or nullptr. */
 const char *fillMemory(const Game &game, Plan &plan, uint64_t region) {
     const pid_t id = game.process.id();
@@ -503,6 +579,295 @@ const char *fillMemory(const Game &game, Plan &plan, uint64_t region) {
     }
     stage("region-rx");
     return nullptr;
+}
+
+const char *pcModStateName(uint32_t state) {
+    switch (state) {
+    case RS_PCMODS_STATE_READY:
+        return "ready";
+    case RS_PCMODS_STATE_OFF:
+        return "off";
+    case RS_PCMODS_STATE_SAFE_MODE:
+        return "safe-mode";
+    case RS_PCMODS_STATE_NOT_IN_LOADOUT:
+        return "not-in-loadout";
+    case RS_PCMODS_STATE_VEHICLE_PACK_UNSUPPORTED:
+        return "vehicle-pack-unsupported";
+    case RS_PCMODS_STATE_NEEDS_VISE:
+        return "needs-vise";
+    case RS_PCMODS_STATE_IMPORT_UNSUPPORTED:
+        return "import-unsupported";
+    case RS_PCMODS_STATE_OVER_MEMORY:
+        return "over-memory";
+    case RS_PCMODS_STATE_NOT_LOADABLE:
+        return "not-loadable";
+    case RS_PCMODS_STATE_NO_IMAGE:
+        return "no-image";
+    case RS_PCMODS_STATE_MALFORMED:
+        return "malformed";
+    default:
+        return "unknown";
+    }
+}
+
+/* Report lines are single-line key=value text. */
+std::string oneLine(const std::string &text) {
+    std::string out = text;
+    for (char &c : out) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u < 0x20u || u == 0x7fu) {
+            c = ' ';
+        }
+    }
+    return out;
+}
+
+void writePcModsReport(const rs::PcModPlan &pcPlan, const std::vector<uint8_t> &block) {
+    mkdir("/data/rs", 0777);
+    mkdir("/data/rs/state", 0777);
+    std::string text;
+    text.reserve(4096);
+    const auto line = [&](const std::string &value) {
+        text += value;
+        text.push_back('\n');
+    };
+    line("schema=rs-pcmods-plan/1");
+    line(std::string("safe_mode=") + (pcPlan.safe_mode ? "1" : "0"));
+    line(std::string("raw_files_found=") + (pcPlan.raw_files_found ? "1" : "0"));
+    line("memory_cap_bytes=" + std::to_string(pcPlan.memory_cap_bytes));
+    line("ready_memory_bytes=" + std::to_string(pcPlan.ready_memory_bytes));
+    line("block_bytes=" + std::to_string(block.size()));
+    line("mods=" + std::to_string(pcPlan.mods.size()));
+    for (const rs::PcModPlanMod &mod : pcPlan.mods) {
+        line("mod=" + oneLine(mod.id) + " state=" + std::to_string(mod.state) +
+             " name=\"" + oneLine(mod.name) + "\" version=\"" + oneLine(mod.version) +
+             "\" images=" + std::to_string(mod.image_count) + " files=" + std::to_string(mod.file_count) +
+             " memory_bytes=" + std::to_string(mod.memory_bytes) +
+             " package_bytes=" + std::to_string(mod.package_bytes) +
+             " reason=\"" + oneLine(mod.reason) + "\"");
+    }
+    for (const rs::PcModRawEntry &raw : pcPlan.raw) {
+        line("raw=" + oneLine(raw.name) + " kind=" + rs::pcModRawKindName(raw.kind));
+    }
+    for (const std::string &note : pcPlan.notes) {
+        line("note=" + oneLine(note));
+    }
+    const int fd = open("/data/rs/state/pcmods-plan", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        log("pcmods: could not open the plan report");
+        return;
+    }
+    bool ok = true;
+    size_t done = 0;
+    while (done < text.size()) {
+        const ssize_t written = write(fd, text.data() + done, text.size() - done);
+        if (written < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            ok = false;
+            break;
+        }
+        if (written == 0) {
+            ok = false;
+            break;
+        }
+        done += static_cast<size_t>(written);
+    }
+    if (fsync(fd) != 0) {
+        ok = false;
+    }
+    if (close(fd) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        log("pcmods: plan report write failed");
+    }
+}
+
+constexpr uint64_t kPcModsMaxLoadedPackageBytes = 64ull * 1024ull * 1024ull;
+
+bool pcModImportSupportedCallback(void *ctx, const char *key) {
+    if (ctx == nullptr) {
+        return false;
+    }
+    return rs::pcModGuestImportSupported(*static_cast<const rs::PcModGuestImportTable *>(ctx), key);
+}
+
+/* Reads one staged package from a regular, non-symlink file with a hard cap. */
+bool readStagedPackageFile(const std::string &path, std::vector<uint8_t> &out, std::string &error) {
+    out.clear();
+    error.clear();
+    struct stat st = {};
+    if (lstat(path.c_str(), &st) != 0) {
+        error = "cannot stat package";
+        return false;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        error = "package is not a regular file";
+        return false;
+    }
+    if (st.st_size <= 0 || static_cast<uint64_t>(st.st_size) > kPcModsMaxLoadedPackageBytes) {
+        error = "package size is outside the loader limit";
+        return false;
+    }
+#ifdef O_NOFOLLOW
+    const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW);
+#else
+    const int fd = open(path.c_str(), O_RDONLY);
+#endif
+    if (fd < 0) {
+        error = "cannot open package";
+        return false;
+    }
+    std::array<uint8_t, 4096> chunk = {};
+    bool ok = true;
+    for (;;) {
+        const ssize_t got = read(fd, chunk.data(), chunk.size());
+        if (got < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            error = "package read failed";
+            ok = false;
+            break;
+        }
+        if (got == 0) {
+            break;
+        }
+        const uint64_t size = out.size();
+        if (size > kPcModsMaxLoadedPackageBytes - static_cast<uint64_t>(got)) {
+            error = "package grew beyond the loader limit";
+            ok = false;
+            break;
+        }
+        out.insert(out.end(), chunk.begin(), chunk.begin() + got);
+    }
+    if (close(fd) != 0 && ok) {
+        error = "package close failed";
+        ok = false;
+    }
+    if (ok && out.size() != static_cast<size_t>(st.st_size)) {
+        error = "package size changed while it was read";
+        ok = false;
+    }
+    if (!ok) {
+        out.clear();
+    }
+    return ok;
+}
+
+bool toOsProtection(uint32_t protection, int32_t &out) {
+    switch (protection) {
+    case 1u:
+        out = PROT_READ;
+        return true;
+    case 3u:
+        out = PROT_READ | PROT_WRITE;
+        return true;
+    case 5u:
+        out = PROT_READ | PROT_EXEC;
+        return true;
+    default:
+        return false;
+    }
+}
+
+struct PcInstallContext {
+    const Game *game;
+    Room *room;
+    const Slot *pad;
+    uint64_t systemCall;
+};
+
+bool readPcInstallPackage(void *ctx, const std::string &id, std::vector<uint8_t> &out,
+                          std::string &error) {
+    auto *context = static_cast<PcInstallContext *>(ctx);
+    if (context == nullptr) {
+        error = "missing install context";
+        return false;
+    }
+    std::string path;
+    if (!rs::pcModsStagedPackagePath("/data/rs/staged", id, path)) {
+        error = "unsafe package id";
+        return false;
+    }
+    return readStagedPackageFile(path, out, error);
+}
+
+bool allocatePcInstallMemory(void *ctx, uint64_t size, uint64_t *base, bool *room_clean,
+                             bool *is_taken) {
+    auto *context = static_cast<PcInstallContext *>(ctx);
+    if (base != nullptr) {
+        *base = 0;
+    }
+    if (room_clean != nullptr) {
+        *room_clean = false;
+    }
+    if (is_taken != nullptr) {
+        *is_taken = false;
+    }
+    if (context == nullptr || base == nullptr || room_clean == nullptr || is_taken == nullptr ||
+        size == 0 || size > SIZE_MAX) {
+        return false;
+    }
+    *room_clean = true;
+    const Memory memory = takeMemoryRaw(*context->game, *context->room, *context->pad,
+                                        context->systemCall, static_cast<size_t>(size));
+    *base = memory.region;
+    *room_clean = memory.isRoomClean;
+    *is_taken = memory.isTaken;
+    return memory.region != 0 && memory.isRoomClean;
+}
+
+bool writePcInstallMemory(void *ctx, uint64_t base, std::span<const uint8_t> bytes) {
+    auto *context = static_cast<PcInstallContext *>(ctx);
+    if (context == nullptr || bytes.empty()) {
+        return false;
+    }
+    if (!writeDirectly(context->game->process, base, bytes)) {
+        return false;
+    }
+    std::vector<uint8_t> readBack(bytes.size());
+    return context->game->process.readBytes(base, {readBack.data(), readBack.size()}) &&
+           std::equal(bytes.begin(), bytes.end(), readBack.begin());
+}
+
+bool protectPcInstallMemory(void *ctx, uint64_t base, uint64_t size, uint32_t protection) {
+    auto *context = static_cast<PcInstallContext *>(ctx);
+    int32_t osProtection = 0;
+    if (context == nullptr || !toOsProtection(protection, osProtection)) {
+        return false;
+    }
+    const pid_t id = context->game->process.id();
+    return kernel_mprotect(id, base, size, osProtection) == 0 &&
+           isOwnEntry(id, base, size, osProtection);
+}
+
+void logPcInstall(void *ctx, const char *text) {
+    (void)ctx;
+    if (text != nullptr) {
+        log(text);
+    }
+}
+
+/* Checks the game slots again against the routines first seen. No socket check here. */
+bool checkHooksNow(const Game &game, const Slots &original) {
+    rs::HookSnapshot snapshot = {};
+    snapshot.pad_slot = game.process.readPointer(original.pad.address);
+    snapshot.pad_expected = original.pad.routine;
+    snapshot.render_slot = game.process.readPointer(original.render.address);
+    snapshot.render_expected = original.render.routine;
+    snapshot.image_slot = game.process.readPointer(original.image.address);
+    snapshot.image_expected = original.image.routine;
+    snapshot.vimodloader_port_busy = false; /* no VIModLoader socket check in this build */
+    const rs::HookCheckResult check = rs::checkHookOwnership(snapshot);
+    if (!rs::hookCheckOk(check)) {
+        log("hooks: refused: ", rs::hookCheckReason(check), " (controller ", Hex{snapshot.pad_slot},
+            ", render ", Hex{snapshot.render_slot}, ", image ", Hex{snapshot.image_slot}, ")");
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -535,8 +900,50 @@ LoadedMenu loadMenu(const Game &game, bool safeMode) {
     }
     plan.catalog = std::move(catalog.block);
     plan.catalogCount = catalog.entries;
+
+    const size_t coreScanSize = std::max<size_t>(image::memorySize, sizeof(image::bytes));
+    const std::vector<uint8_t> coreAtZero = coreFor(0, coreScanSize);
+    rs::PcModGuestImportTable guestImports;
+    if (!rs::parsePcModGuestImports({coreAtZero.data(), coreAtZero.size()}, guestImports)) {
+        log("pcmods: guest import table missing or invalid; PC mods will not load");
+    } else {
+        log("pcmods: guest imports ", guestImports.count);
+    }
+    rs::PcModPlanOptions pcOptions;
+    pcOptions.staged_dir = "/data/rs/staged";
+    pcOptions.loadout_path = "/data/rs/pcmods/loadout.txt";
+    pcOptions.raw_dir = "/data/GTAVI-MODS";
+    pcOptions.safe_mode = safeMode;
+    pcOptions.memory_cap_bytes = rs::kPcModsDefaultMemoryCap;
+    pcOptions.imports.ctx = &guestImports;
+    pcOptions.imports.is_supported = &pcModImportSupportedCallback;
+    const rs::PcModPlan pcPlan = rs::buildPcModPlan(pcOptions);
+    plan.pcmods = rs::buildPcModsBlock(pcPlan);
+    if (!plan.pcmods.empty()) {
+        plan.pcmodsCount = static_cast<uint32_t>(std::min(pcPlan.mods.size(), static_cast<size_t>(RS_PCMODS_MAX)));
+        plan.pcmodsFlags = RS_PCMODS_FLAG_PLAN_COMPLETE |
+                           (pcPlan.safe_mode ? RS_PCMODS_FLAG_SAFE_MODE : 0u) |
+                           (pcPlan.raw_files_found ? RS_PCMODS_FLAG_RAW_FILES : 0u);
+    }
+    uint32_t pcReady = 0;
+    for (const rs::PcModPlanMod &mod : pcPlan.mods) {
+        if (mod.state == RS_PCMODS_STATE_READY) {
+            pcReady++;
+        } else {
+            log("pcmods: ", mod.id, " ", pcModStateName(mod.state), ": ", mod.reason);
+        }
+    }
+    log("pcmods: ", pcPlan.mods.size(), " mod(s), ", pcReady, " ready, ",
+        static_cast<uint32_t>(pcPlan.mods.size()) - pcReady, " blocked, raw ", pcPlan.raw.size(),
+        plan.pcmods.empty() ? ", block error" : "");
+    for (const std::string &note : pcPlan.notes) {
+        log("pcmods: ", note);
+    }
+    writePcModsReport(pcPlan, plan.pcmods);
+
     plan.settings.resize(std::min(plan.settings.size(), size_t{SharedBlock::settingsCapacity}));
-    plan.at = Layout::of(game, plan.settings.size() + 1, plan.mods.size(), plan.catalog.size());
+    plan.at = Layout::of(game, plan.settings.size() + 1, plan.mods.size(), plan.catalog.size(),
+                         plan.pcmods.size(), sizeof(RsPcModsGuestBlock));
     if (plan.clock == 0) {
         log("map: sceKernelGetProcessTime not found, and without a clock the menu cannot tell a pause");
         return {.result = LoadResult::NotTried};
@@ -545,6 +952,10 @@ LoadedMenu loadMenu(const Game &game, bool safeMode) {
     log("map: about to look up the pages of the slots");
     if (!std::ranges::all_of(all, [&](const Slot *slot) { return isPlaceRight(game.process, slot->address); })) {
         log("map: the page tables of the game are not as expected; nothing was changed");
+        return {.result = LoadResult::NotTried};
+    }
+    if (!checkHooksNow(game, plan.slots)) {
+        log("map: hook ownership changed before any write; nothing was changed");
         return {.result = LoadResult::NotTried};
     }
     Room room(game);
@@ -557,12 +968,40 @@ LoadedMenu loadMenu(const Game &game, bool safeMode) {
     if (memory.region == 0 || !memory.isRoomClean) {
         return {.result = memory.isTaken || !memory.isRoomClean ? LoadResult::LeftOver : LoadResult::Failed};
     }
+    RsPcModsGuestBlock guestBlock;
+    rs::pcModsGuestBlockInit(guestBlock);
+    PcInstallContext installContext{&game, &room, &plan.slots.pad, systemCall};
+    rs::PcModInstallOps installOps{};
+    installOps.ctx = &installContext;
+    installOps.read_package = &readPcInstallPackage;
+    installOps.allocate = &allocatePcInstallMemory;
+    installOps.write = &writePcInstallMemory;
+    installOps.protect = &protectPcInstallMemory;
+    installOps.log = &logPcInstall;
+    rs::PcModInstallResult installResult{};
+    const bool isPcInstalled = rs::installPcModImages(pcPlan, memory.region, guestImports, guestBlock,
+                                                      installOps, installResult);
+    if (!isPcInstalled || installResult.fatal) {
+        log("pcmods: image install stopped: memory room or pad slot is not clean; menu not filled and hooks not changed");
+        return {.result = LoadResult::LeftOver};
+    }
+    if (game.process.isGone()) {
+        log("pcmods: the game ended while images were installed");
+        return {.result = LoadResult::LeftOver};
+    }
+    rs::pcModsGuestBlockBytes(guestBlock, plan.guest);
+    plan.guestCount = guestBlock.image_count;
+    log("pcmods: ", installResult.installed_images, " image(s) installed for the guest");
     const char *problem = fillMemory(game, plan, memory.region);
     if (!problem) {
         log("hooks: about to change the slots");
-        problem = setSlots(game, all) ? nullptr : "the hooks could not be placed";
-        if (!problem) {
-            stage("slots-installed");
+        if (!checkHooksNow(game, plan.slots)) {
+            problem = "the hook slots changed before they could be placed";
+        } else {
+            problem = setSlots(game, all) ? nullptr : "the hooks could not be placed";
+            if (!problem) {
+                stage("slots-installed");
+            }
         }
     }
     if (problem) {
@@ -573,10 +1012,15 @@ LoadedMenu loadMenu(const Game &game, bool safeMode) {
         return {.result = LoadResult::LeftOver};
     }
     log("map: core at ", Hex{memory.region}, ", settings ", plan.settings.size(), ", catalog ", plan.catalogCount,
-        " bytes; controller, render and image hooks in place");
+        ", pcmods ", plan.pcmodsCount, ", guest images ", plan.guestCount,
+        "; controller, render and image hooks in place");
     LoadedMenu loaded;
     loaded.result = LoadResult::Loaded;
     loaded.shared = memory.region + plan.at.shared;
+    loaded.catalog = memory.region + plan.at.catalog;
+    loaded.catalogSize = static_cast<uint32_t>(plan.catalog.size());
+    loaded.catalogCount = plan.catalogCount;
+    loaded.catalogBlock = plan.catalog;
     loaded.catalogIds = std::move(catalog.ids);
     return loaded;
 }

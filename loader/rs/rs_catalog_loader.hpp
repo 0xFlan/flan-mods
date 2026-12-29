@@ -11,6 +11,7 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -26,6 +27,13 @@ struct CatalogLoad {
     std::vector<std::string> notes; /* short reasons, bounded */
 };
 
+/* One queued entry whose state the loader can update in the mapped block. */
+struct CatalogStateChange {
+    uint32_t index = 0;
+    uint32_t previous_state = 0;
+    uint32_t state = 0;
+};
+
 /* A valid empty block: header + RS_CATALOG_MAX reserved entry slots. */
 std::vector<uint8_t> emptyCatalogBlock(bool safeMode);
 
@@ -36,5 +44,22 @@ std::vector<uint8_t> emptyCatalogBlock(bool safeMode);
 CatalogLoad loadCatalog(const std::string &catalog_dir, const std::string &staged_dir,
                         const std::string &mods_dir, const std::string &mailbox_dir,
                         bool safeMode);
+
+/* Rechecks queued entries in a built catalog block against the files on the
+ * console.  Appends state changes without modifying `block`: a queued entry
+ * becomes INSTALLED/UPDATE when its files or installed stamp exist, or
+ * AVAILABLE when its stage marker is gone.  Returns the number of changes. */
+uint32_t checkQueuedCatalogUpdates(const uint8_t *block, size_t size,
+                                   const std::string &staged_dir,
+                                   const std::string &mods_dir,
+                                   const std::string &mailbox_dir,
+                                   std::vector<CatalogStateChange> &changes);
+
+/* Updates one entry state inside a built catalog block copy. */
+bool setCatalogEntryState(std::vector<uint8_t> &block, uint32_t index, uint32_t state);
+
+/* Finds an entry by id and updates its state inside a built catalog block copy. */
+bool setCatalogEntryStateById(std::vector<uint8_t> &block, const std::string &id, uint32_t state,
+                              uint32_t &index);
 
 } // namespace rs

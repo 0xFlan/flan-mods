@@ -4,10 +4,18 @@
   "title": "rs-capabilities-v2 manifest",
   "description": "Input manifest for the host-side rs-capabilities-v2 validator. Readiness is computed only by the host validator; hand-set ready/calibrated/verified/gates flags are forbidden.",
   "type": "object",
-  "required": ["schema", "id", "match", "artifacts", "fields"],
+  "required": [
+    "schema",
+    "id",
+    "match",
+    "artifacts",
+    "fields"
+  ],
   "additionalProperties": false,
   "properties": {
-    "schema": { "const": "rs-capabilities-v2" },
+    "schema": {
+      "const": "rs-capabilities-v2"
+    },
     "id": {
       "type": "string",
       "pattern": "^(14\\.42-r231233|14\\.40-r231030)$"
@@ -25,18 +33,39 @@
       ],
       "additionalProperties": false,
       "properties": {
-        "firmware": { "enum": ["14.42", "14.40"] },
-        "fw_hex": { "enum": ["0x14420001", "0x14400005"] },
-        "ua_exact": { "enum": ["PlayStation 5/14.42", "PlayStation 5/14.40"] },
+        "firmware": {
+          "enum": [
+            "14.42",
+            "14.40"
+          ]
+        },
+        "fw_hex": {
+          "enum": [
+            "0x14420001",
+            "0x14400005"
+          ]
+        },
+        "ua_exact": {
+          "enum": [
+            "PlayStation 5/14.42",
+            "PlayStation 5/14.40"
+          ]
+        },
         "kernel_build": {
           "enum": [
             "r231233/releases/14.42 Dec 10 2026 11:49:12",
             "r231030/releases/14.40 Nov 25 2026 02:17:23"
           ]
         },
-        "kernel_build_offset": { "const": "0xdd4380" },
-        "browser_can_read_build": { "const": false },
-        "build_check_stage": { "const": "kernel_r4.k2" }
+        "kernel_build_offset": {
+          "const": "0xdd4380"
+        },
+        "browser_can_read_build": {
+          "const": false
+        },
+        "build_check_stage": {
+          "const": "kernel_r4.k2"
+        }
       }
     },
     "artifacts": {
@@ -44,14 +73,34 @@
       "minProperties": 1,
       "additionalProperties": {
         "type": "object",
-        "required": ["path", "bytes", "sha256", "provenance"],
+        "required": [
+          "path",
+          "bytes",
+          "sha256",
+          "provenance"
+        ],
         "additionalProperties": false,
         "properties": {
-          "path": { "type": "string", "minLength": 1 },
-          "bytes": { "type": "integer", "minimum": 1 },
-          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
           "provenance": {
-            "enum": ["own_dump", "own_console_log", "own_source", "reference_only", "upstream_pin"]
+            "enum": [
+              "own_dump",
+              "own_console_log",
+              "own_source",
+              "reference_only",
+              "upstream_pin"
+            ]
           }
         }
       }
@@ -59,51 +108,141 @@
     "fields": {
       "type": "object",
       "minProperties": 1,
-      "additionalProperties": {
-        "type": "object",
-        "required": ["kind", "provenance", "evidence"],
-        "additionalProperties": true,
-        "properties": {
-          "kind": { "type": "string", "minLength": 1 },
-          "offset": { "type": ["string", "integer"] },
-          "value": {},
-          "expected": {},
-          "required_by": { "$ref": "#/$defs/required_by" },
-          "record_by": { "$ref": "#/$defs/record_by" },
-          "provenance": {
-            "enum": ["own_dump", "own_console_log", "own_source", "reference_only"]
-          },
-          "status": { "type": "string" },
-          "level": { "enum": ["L0", "L1", "L2", "L3", "L4", 0, 1, 2, 3, 4] },
-          "evidence": {
-            "type": "object",
-            "required": ["artifact"],
-            "additionalProperties": true,
-            "properties": {
-              "artifact": { "type": "string", "minLength": 1 },
-              "level": { "enum": ["L0", "L1", "L2", "L3", "L4", 0, 1, 2, 3, 4] }
+      "patternProperties": {
+        "^loader\\.start$": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/field"
+            },
+            {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "console_log",
+                    "loader_proof"
+                  ]
+                }
+              }
             }
-          }
+          ]
+        },
+        "^loader\\.wrong_hash_refusal_first$": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/field"
+            },
+            {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "console_log",
+                    "loader_refusal"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "^loader\\.begin_commit_server_token$": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/field"
+            },
+            {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "console_log",
+                    "loader_proof"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "^loader\\.result_page_start_marker$": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/field"
+            },
+            {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "k5_result",
+                    "loader_proof"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "^loader\\.replay_refusal$": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/field"
+            },
+            {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "console_log",
+                    "loader_replay"
+                  ]
+                }
+              }
+            }
+          ]
         }
+      },
+      "propertyNames": {
+        "not": {
+          "pattern": "^loader\\.(?!(?:start|wrong_hash_refusal_first|begin_commit_server_token|result_page_start_marker|replay_refusal)$)"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/field"
       }
     },
     "t2_reference": {
       "type": "object",
-      "required": ["role", "required_by", "gate", "passed", "unrun"],
+      "required": [
+        "role",
+        "required_by",
+        "gate",
+        "passed",
+        "unrun"
+      ],
       "additionalProperties": false,
       "properties": {
-        "role": { "const": "optional_reference_only" },
-        "required_by": { "type": "array", "maxItems": 0 },
-        "gate": { "enum": ["GO", "NO-GO"] },
-        "passed": { "$ref": "#/$defs/t2_stage_list" },
-        "unrun": { "$ref": "#/$defs/t2_stage_list" }
+        "role": {
+          "const": "optional_reference_only"
+        },
+        "required_by": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "gate": {
+          "enum": [
+            "GO",
+            "NO-GO"
+          ]
+        },
+        "passed": {
+          "$ref": "#/$defs/t2_stage_list"
+        },
+        "unrun": {
+          "$ref": "#/$defs/t2_stage_list"
+        }
       }
     },
     "computed": {
       "type": "object",
-      "description": "Placeholder only. The host validator replaces this object and rejects any hand-set ready flag."
+      "description": "Placeholder only. The host validator replaces this object and rejects any hand-set ready flag. Output includes computed.gate_registry and computed.layer_gates (see $defs.gate_registry_ref and $defs.layer_gate_map)."
     },
-    "notes": { "type": "string" }
+    "notes": {
+      "type": "string"
+    }
   },
   "$defs": {
     "required_by": {
@@ -118,6 +257,7 @@
           "kernel_r4.k1a",
           "kernel_r4.k2",
           "kernel_r4.k1b",
+          "kernel_r5.prek3",
           "kernel_r5.own_page",
           "kernel_r5.k4",
           "kernel_r5.k4b",
@@ -138,6 +278,7 @@
           "kernel_r4.k1a",
           "kernel_r4.k2",
           "kernel_r4.k1b",
+          "kernel_r5.prek3",
           "kernel_r5.own_page",
           "kernel_r5.k4",
           "kernel_r5.k4b",
@@ -149,7 +290,244 @@
     "t2_stage_list": {
       "type": "array",
       "uniqueItems": true,
-      "items": { "enum": ["copyin", "mmap", "dmap", "mprotect", "stub", "flow"] }
+      "items": {
+        "enum": [
+          "copyin",
+          "mmap",
+          "dmap",
+          "mprotect",
+          "stub",
+          "flow"
+        ]
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": [
+        "kind",
+        "provenance",
+        "evidence"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "offset": {
+          "type": [
+            "string",
+            "integer"
+          ]
+        },
+        "value": {},
+        "expected": {},
+        "required_by": {
+          "$ref": "#/$defs/required_by"
+        },
+        "record_by": {
+          "$ref": "#/$defs/record_by"
+        },
+        "provenance": {
+          "enum": [
+            "own_dump",
+            "own_console_log",
+            "own_source",
+            "reference_only"
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "level": {
+          "enum": [
+            "L0",
+            "L1",
+            "L2",
+            "L3",
+            "L4",
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        },
+        "evidence": {
+          "type": "object",
+          "required": [
+            "artifact"
+          ],
+          "additionalProperties": true,
+          "properties": {
+            "artifact": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Artifact key for the evidence file; for entry.own_14_42_webkit_profile this is the rs-calibration-registry/1 JSON."
+            },
+            "facts": {
+              "$ref": "#/$defs/calibration_facts_evidence"
+            },
+            "audit": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Artifact key for the rs-calibration-audit/1 JSON bound by the registry."
+            },
+            "level": {
+              "enum": [
+                "L0",
+                "L1",
+                "L2",
+                "L3",
+                "L4",
+                0,
+                1,
+                2,
+                3,
+                4
+              ]
+            }
+          }
+        }
+      }
+    },
+    "canonical_loader_fields": {
+      "type": "object",
+      "description": "Required K5 server-token handshake fields; client-nonce fields are removed.",
+      "additionalProperties": false,
+      "properties": {
+        "loader.start": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "console_log",
+                "loader_proof"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        "loader.wrong_hash_refusal_first": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "console_log",
+                "loader_refusal"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        "loader.begin_commit_server_token": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "console_log",
+                "loader_proof"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        "loader.result_page_start_marker": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "k5_result",
+                "loader_proof"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        "loader.replay_refusal": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "enum": [
+                "console_log",
+                "loader_replay"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      },
+      "required": [
+        "loader.start",
+        "loader.wrong_hash_refusal_first",
+        "loader.begin_commit_server_token",
+        "loader.result_page_start_marker",
+        "loader.replay_refusal"
+      ]
+    },
+    "layer_gate_map": {
+      "description": "Layer-to-gate map computed from the shared rs-gate-registry/1 file; exposed in computed.layer_gates.",
+      "const": {
+        "entry": "C0.1",
+        "arw": "B2a",
+        "r3": "G2",
+        "gpu_abi": "T3",
+        "kernel_r4.k1a": "K1a",
+        "kernel_r4.k2": "K2",
+        "kernel_r4.k1b": "K1b",
+        "kernel_r5.prek3": "PK3",
+        "kernel_r5.own_page": "K3",
+        "kernel_r5.k4": "K4",
+        "kernel_r5.k4b": "K4b",
+        "loader": "K5",
+        "delivery": "D5"
+      }
+    },
+    "gate_registry_ref": {
+      "description": "Gate registry metadata exposed in computed.gate_registry.",
+      "const": {
+        "schema": "rs-gate-registry/1",
+        "registry_id": "14.42-r231233"
+      }
+    },
+    "calibration_facts_evidence": {
+      "type": "object",
+      "description": "Artifact keys for the facts files bound by entry.own_14_42_webkit_profile; the host verifies both against the registry factsSha256 values.",
+      "required": [
+        "webkit",
+        "libkernel"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "webkit": {
+          "type": "string",
+          "minLength": 1
+        },
+        "libkernel": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "calibration_registry_ref": {
+      "description": "Derived calibration registry facts exposed by rs_calibrate_1442.py; consoleVerified stays false until C0.1 console evidence exists.",
+      "const": {
+        "schema": "rs-calibration-registry/1",
+        "derived": true,
+        "ownCalibration": true,
+        "consoleVerified": false,
+        "layoutProvenance": "inherited-pending-console"
+      }
     }
   }
 }

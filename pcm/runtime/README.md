@@ -21,6 +21,11 @@ The import resolver and Win32/CRT/GDI+/ViceHook shim table that plugs into
   copies the flat image, applies DIR64 relocations, binds imports through a
   host resolver callback, builds and applies a W^X page-protection plan, and
   returns a `PcmLoadedImage`. It never calls the entry point or TLS callbacks.
+- `layout_image` runs the same validation and binding without a PAL. It
+  returns the relocated and import-bound bytes for a caller-chosen target
+  address, plus merged page-protection runs. A loader can copy the bytes to
+  another process and apply the protections there. It never maps memory or
+  calls the entry point or TLS callbacks.
 - `unmap_image` releases a mapping returned by `map_image`.
 - The support files provide constant-time CRC-32/IEEE and SHA-256, a strict
   bounded JSON reader, the shared limits, and stable status names.
@@ -33,16 +38,20 @@ allocation beyond the package limits.
 | File | Purpose |
 | --- | --- |
 | `pcm_limits.hpp` | Shared limits and header constants (mirrors `tools/pcmod/pcmod/limits.py`). |
+| `pcm_exceptions.hpp` | `PCM_HAS_EXCEPTIONS` build-time detection for normal and `-fno-exceptions` builds. |
 | `pcm_status.hpp`, `pcm_status.cpp` | `PcmStatus` enum, `pcm_status_name`, `pcm_status_ok`. |
 | `pcm_crc32.hpp`, `pcm_crc32.cpp` | CRC-32/IEEE (`PcmCrc32`, `pcm_crc32`). |
 | `pcm_sha256.hpp`, `pcm_sha256.cpp` | SHA-256 (`PcmSha256`, `pcm_sha256`, strict lowercase hex compare). |
 | `pcm_json.hpp`, `pcm_json.cpp` | Strict bounded JSON reader (`PcmJsonValue`, `pcm_json_parse`). |
 | `pcm_package.hpp`, `pcm_package.cpp` | Package structs, `parse_package`, `verify_package`. |
 | `pcm_loader.hpp`, `pcm_loader.cpp` | PAL types, `map_image`, `unmap_image`. |
+| `pcm_image_checks.hpp`, `pcm_image_checks.cpp` | Shared image validation and page-protection planning. |
+| `pcm_layout.hpp`, `pcm_layout.cpp` | Pure `layout_image` for a target address, with merged protection runs. |
 
 ## Public API
 
-Include `pcm_package.hpp` for parsing and `pcm_loader.hpp` for mapping.
+Include `pcm_package.hpp` for parsing, `pcm_loader.hpp` for local mapping,
+and `pcm_layout.hpp` for target-address layout.
 
 ```cpp
 namespace pcm {
@@ -83,8 +92,37 @@ PcmStatus map_image(const PcmPackage& pkg, size_t index,
 PcmStatus unmap_image(const PcmLoadedImage& img, const PcmMemoryOps& mem,
                       void* mem_ctx);
 
+struct PcmProtectionRun {
+  uint32_t offset = 0;      // bytes from the target base, page aligned
+  uint32_t size = 0;        // page-aligned byte length
+  uint32_t protection = 0;  // 1=R, 2=W, 4=X; valid runs are 1, 3 or 5
+};
+
+struct PcmPreparedImage {
+  uint64_t target_base = 0;
+  size_t size = 0;
+  uint32_t page_size = 0;
+  uint32_t entry_rva = 0;
+  bool has_entry = false;
+  std::vector<uint8_t> bytes;
+  std::vector<PcmProtectionRun> protections;
+  std::vector<uint32_t> tls_callbacks;
+};
+
+PcmStatus layout_image(const PcmPackage& pkg, size_t index,
+                       uint64_t target_base, uint32_t page_size,
+                       ImportResolver resolve, void* resolve_ctx,
+                       PcmPreparedImage& out, std::string* err = nullptr);
+
 }  // namespace pcm
 ```
+
+`layout_image` validates the package, image, blob hash, relocations, imports
+and W^X plan before it calls the resolver or writes any output. `target_base`
+must be non-zero and page aligned. On failure `out` is cleared. The image
+range must not overflow the address space (`BadLimit`). Protection runs merge
+consecutive pages with the same protection; pages without a section are
+read-only.
 
 `PcmPackage` holds the package id, name, generator, images (sections, relocs,
 imports, exports, TLS callbacks, blob reference), files (path, role, blob
@@ -213,10 +251,18 @@ with `BAD_LIMIT` before allocating beyond the budget.
 
 ## Error handling and resource guarantees
 
-- No C++ exception crosses the public API. Allocation failure returns
-  `OutOfMemory`; unexpected failures return `Internal`. Error-string
-  assignment is guarded and cannot throw. On failure `err`, when given,
-  receives a short message when allocation allows.
+- With exceptions enabled, no C++ exception crosses the public API.
+  Allocation failure returns `OutOfMemory`; unexpected failures return
+  `Internal`. Error-string assignment is guarded and cannot throw. On failure
+  `err`, when given, receives a short message when allocation allows.
+- The runtime also compiles with `-fno-exceptions -fno-rtti` for loader
+  builds. In that mode exception-only guards are omitted; allocation failure
+  ends the process and a C++ exception cannot be caught. All validation
+  statuses, relocations, import binding and output clearing on ordinary
+  failures behave the same.
+- The new `pcm_exceptions.hpp` defines `PCM_HAS_EXCEPTIONS` from the compiler
+  flags. `tests/pcm_runtime/run_tests.sh` builds and runs no-exceptions test
+  binaries in addition to the normal sanitizer builds.
 - `parse_package` clears `out` on failure (including `data` and `size`). On
   success `out.data` points to the caller's buffer and `out.size` is its size.
 - Validation uses overflow-safe arithmetic and reads only inside
@@ -232,7 +278,7 @@ with `BAD_LIMIT` before allocating beyond the budget.
 ./tests/pcm_runtime/run_tests.sh
 ```
 
-The runner builds three host binaries with `clang++` (C++17,
+The runner builds four host binaries with `clang++` (C++17,
 `-Wall -Wextra -Werror`, AddressSanitizer and UndefinedBehaviorSanitizer) and
 runs them:
 
@@ -241,6 +287,9 @@ runs them:
 - `test_pcm_runtime` — package parsing and verification, corruptions, schema
   attacks, mapping with a mock PAL and resolver, relocations, W^X refusal,
   failure cleanup and API misuse.
+- `test_pcm_layout` — pure target-address layout, relocations, import
+  binding, merged protection runs, argument and overflow checks, failure
+  clearing and parity with `map_image`.
 - `test_fuzz` — deterministic mutation fuzzing of packages, random buffers,
   structured manifest mutations and allocation accounting.
 

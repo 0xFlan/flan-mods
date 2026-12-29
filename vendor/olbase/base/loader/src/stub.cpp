@@ -269,6 +269,65 @@ MachineCode memoryStub(uint64_t previous, uint64_t request, uint64_t systemCall,
     return code.take();
 }
 
+MachineCode memoryStubRaw(uint64_t previous, uint64_t request, uint64_t systemCall, uint64_t size) {
+    constexpr uint64_t rawPageSize = 0x4000;
+    constexpr uint64_t maxRawSize = UINT32_MAX;
+    if (previous == 0 || request == 0 || systemCall == 0 || size == 0 || size % rawPageSize != 0 || size > maxRawSize) {
+        return {};
+    }
+    static_assert(offsetof(MemoryRequest, inside) == 0x00 && offsetof(MemoryRequest, isTaken) == 0x04);
+    static_assert(offsetof(MemoryRequest, stage) == 0x08 && offsetof(MemoryRequest, protectResult) == 0x0c);
+    static_assert(offsetof(MemoryRequest, region) == 0x10);
+    constexpr uint32_t mmapNumber = 477;
+    constexpr uint32_t readAndWrite = 3;
+    constexpr uint32_t privateAnonymous = 0x1002;
+    constexpr uint32_t wordSize = 8;
+    CodeWriter code;
+    const auto setStage = [&code](uint32_t stage) { code.with32({0xc7, 0x43, 0x08}, stage); }; /* mov dword [rbx+8], stage */
+    code.bytes({0x53});                   /* push rbx */
+    code.bytes({0x41, 0x54});             /* push r12 */
+    code.bytes({0x48, 0x83, 0xec, 0x08}); /* sub rsp, 8 (aligns the stack for the calls) */
+    code.with64({0x48, 0xbb}, request);   /* mov rbx, request */
+    code.bytes({0xf0, 0xff, 0x03});       /* lock inc dword [rbx] */
+    code.call(previous);
+    code.bytes({0x41, 0x89, 0xc4}); /* mov r12d, eax (the result) */
+    code.with32({0xb8}, 1);         /* mov eax, 1 */
+    code.bytes({0x87, 0x43, 0x04}); /* xchg [rbx+4], eax */
+    code.bytes({0x85, 0xc0});       /* test eax, eax */
+    const CodeWriter::Jump taken = code.jumpFarIfNotZero();
+
+    setStage(MemoryRequest::Asks);
+    code.bytes({0x31, 0xff});                                    /* xor edi, edi */
+    code.with32({0xbe}, static_cast<uint32_t>(size));            /* mov esi, size */
+    code.with32({0xba}, readAndWrite);                           /* mov edx, 3 */
+    code.with32({0x41, 0xba}, privateAnonymous);                 /* mov r10d, 0x1002 */
+    code.bytes({0x49, 0x83, 0xc8, 0xff});                        /* or r8, -1 */
+    code.bytes({0x45, 0x31, 0xc9});                              /* xor r9d, r9d */
+    code.with64({0x49, 0xbb}, systemCall);                       /* mov r11, systemCall */
+    code.with32({0xb8}, mmapNumber);                             /* mov eax, 477 */
+    code.bytes({0x41, 0xff, 0xd3});                              /* call r11 */
+    code.bytes({0x48, 0x89, 0x43, 0x10});                        /* mov [rbx+0x10], rax */
+    code.bytes({0xa9, 0xff, 0x0f, 0x00, 0x00});                  /* test eax, 0xfff (an error is not the start of a page) */
+    const CodeWriter::Jump refused = code.jumpFarIfNotZero();
+
+    setStage(MemoryRequest::Fills);
+    code.bytes({0x48, 0x89, 0xc7});                              /* mov rdi, rax */
+    code.with32({0xb9}, static_cast<uint32_t>(size / wordSize)); /* mov ecx, size / 8 */
+    code.bytes({0xfc, 0xf3, 0x48, 0xab});                        /* cld; rep stosq */
+
+    code.with32({0xc7, 0x43, 0x0c}, 0); /* mov dword [rbx+0xc], 0 (no protection change) */
+    code.land(refused);
+    setStage(MemoryRequest::Done);
+    code.land(taken);
+    code.bytes({0x44, 0x89, 0xe0});       /* mov eax, r12d */
+    code.bytes({0xf0, 0xff, 0x0b});       /* lock dec dword [rbx] */
+    code.bytes({0x48, 0x83, 0xc4, 0x08}); /* add rsp, 8 */
+    code.bytes({0x41, 0x5c});             /* pop r12 */
+    code.bytes({0x5b});                   /* pop rbx */
+    code.bytes({0xc3});                   /* ret */
+    return code.take();
+}
+
 MachineCode padProbe(uint64_t previous, uint64_t probe, uint64_t lock, uint64_t lockEnter, uint64_t native, uint64_t lockLeave) {
     static_assert(offsetof(PadProbe, calls) == 0x04 && offsetof(PadProbe, isBusy) == 0x08 && offsetof(PadProbe, rounds) == 0x0c);
     static_assert(offsetof(PadProbe, stage) == 0x10 && offsetof(PadProbe, result) == 0x20 && offsetof(PadProbe, last) == 0x40);

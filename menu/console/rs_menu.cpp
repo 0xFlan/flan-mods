@@ -17,6 +17,7 @@
 #include "misc/misc.hpp"
 #include "money/money.hpp"
 #include "people/people.hpp"
+#include "player/criminal.hpp"
 #include "player/moves.hpp"
 #include "player/player.hpp"
 #include "radio/radio_page.hpp"
@@ -38,6 +39,7 @@
 #include "rs_api.h"
 #include "rs_mods_block.h"
 #include "rs_mods_page.hpp"
+#include "rs_pcmods_page.hpp"
 
 using namespace ol;
 
@@ -47,7 +49,7 @@ namespace {
 const Feature *const switches[] = {
     &playerFeature, &weaponsFeature, &vehicleFeature, &worldFeature, &chaosFeature, &fitnessFeature,
     &movesFeature,  &secretsFeature,  &aimbotFeature,  &recoilFeature, &snowFeature, &playerCameraFeature,
-    &crashCameraFeature, &frameRateFeature,
+    &crashCameraFeature, &frameRateFeature, &criminalFeature,
 };
 
 void turnAllOff() {
@@ -125,6 +127,7 @@ constexpr Item statusItems[] = {
     Info("Game", [](TextWriter &out) { out.append(gameVersion(), " / ", gameTitle()); }),
     Info("Phase", [](TextWriter &out) { out.append("A (data-slot hooks, no code writes)"); }),
     Info("Mods", writeModsStatus),
+    Info("PC mods", writePcModsStatus).icon(icons::backpack),
     Info("Safe mode", [](TextWriter &out) { out.append(rsSafeMode() ? "on" : "off"); }),
     Info("Menu open", [](TextWriter &out) { out.append("L1 + R3"); }),
     Info("Log", writeLogPath),
@@ -149,6 +152,7 @@ const Feature *const features[] = {
     &fitnessFeature, &itemsFeature,  &movesFeature,   &secretsFeature,
     &unlockFeature, &garageFeature, &radioFeature, &aimbotFeature, &recoilFeature, &snowFeature,
     &cameraFeature, &playerCameraFeature, &crashCameraFeature, &shakeFeature, &frameRateFeature,
+    &criminalFeature,
 };
 
 } // namespace

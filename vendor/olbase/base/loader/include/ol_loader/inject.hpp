@@ -20,6 +20,10 @@ enum class LoadResult : uint8_t {
 struct LoadedMenu {
     LoadResult result = LoadResult::NotTried;
     uint64_t shared = 0; /* the SharedBlock */
+    uint64_t catalog = 0; /* RsCatalogBlock in the core region */
+    uint32_t catalogSize = 0;
+    uint32_t catalogCount = 0;
+    std::vector<uint8_t> catalogBlock; /* local copy for state refreshes */
     std::vector<std::string> catalogIds; /* accepted browser catalog ids */
 };
 

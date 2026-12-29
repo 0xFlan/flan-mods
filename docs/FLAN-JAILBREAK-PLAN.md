@@ -1,7 +1,12 @@
 # Flan's Jailbreak — ownership and build plan (PS5 14.42)
 
-Date: 2026-12-28. Status: planning record. The current one-tap boot is an
-interim El Nino + eymenhuda baseline. It is not Flan's Jailbreak.
+Date: 2026-12-28 (status updated 2026-12-29). Status: planning record plus the
+custom C0.1 entry bundle. The current one-tap boot is an interim El Nino +
+eymenhuda baseline; it is not Flan's Jailbreak and carries no Flanito branding.
+The Flanito custom-hybrid UI now lives on the entry-only bundle at
+`chains/flan-1442/entry/c0.1/index.html`; it credits the Galberik entry layer
+and states clearly that the bridge, kernel, full chain, payload runner, and
+offline tile are not built yet.
 
 ## 0. Goal and bar
 

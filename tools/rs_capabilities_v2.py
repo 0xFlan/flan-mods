@@ -2,10 +2,12 @@
 """Host-side rs-capabilities-v2 validator (offline).
 
 Reads a manifest, recomputes the golden dump check through kdump_verify.py,
-validates artifact hashes and fields, and writes readiness only in the
-`computed` object.  It never accepts a hand-set ready flag, never treats
-security_flags == 0x17 as a gate, never requires T2, and never touches a
-console or game.
+validates artifact hashes and fields against the shared gate registry
+(`retail-stack/schemas/rs-gate-registry.json`), and writes readiness only in
+the `computed` object.  The loader layer uses the K5 server-token handshake
+fields (no client nonce).  It never accepts a hand-set ready flag, never
+treats security_flags == 0x17 as a gate, never requires T2, and never touches
+a console or game.
 """
 
 from __future__ import annotations
@@ -24,6 +26,11 @@ SCHEMA = "rs-capabilities-v2"
 VALIDATOR = "rs-capabilities-v2-host"
 EXIT_OK, EXIT_USAGE, EXIT_REJECT = 0, 2, 3
 
+CALIBRATION_FIELD = "entry.own_14_42_webkit_profile"
+CALIBRATION_REGISTRY_SCHEMA = "rs-calibration-registry/1"
+CALIBRATION_FACTS_SCHEMA = "rs-calibration-facts/1"
+CALIBRATION_AUDIT_SCHEMA = "rs-calibration-audit/1"
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DUMP_VERIFY_SCHEMA = "rs-kdump-verify/1"
 
@@ -35,6 +42,7 @@ LAYERS = [
     "kernel_r4.k1a",
     "kernel_r4.k2",
     "kernel_r4.k1b",
+    "kernel_r5.prek3",
     "kernel_r5.own_page",
     "kernel_r5.k4",
     "kernel_r5.k4b",
@@ -49,12 +57,51 @@ LAYER_DEPS: dict[str, list[str]] = {
     "kernel_r4.k1a": ["gpu_abi", "r3"],
     "kernel_r4.k2": ["kernel_r4.k1a"],
     "kernel_r4.k1b": ["kernel_r4.k2"],
-    "kernel_r5.own_page": ["kernel_r4.k1b"],
+    "kernel_r5.prek3": ["kernel_r4.k1b"],
+    "kernel_r5.own_page": ["kernel_r4.k1b", "kernel_r5.prek3"],
     "kernel_r5.k4": ["kernel_r5.own_page"],
     "kernel_r5.k4b": ["kernel_r5.k4"],
     "loader": ["kernel_r5.k4b"],
     "delivery": ["r3", "loader"],
 }
+
+# Layer names map to one registered gate each.  The scope and offsets flags
+# below must match the shared gate registry entry, or import fails closed.
+LAYER_GATES: dict[str, str] = {
+    "entry": "C0.1",
+    "arw": "B2a",
+    "r3": "G2",
+    "gpu_abi": "T3",
+    "kernel_r4.k1a": "K1a",
+    "kernel_r4.k2": "K2",
+    "kernel_r4.k1b": "K1b",
+    "kernel_r5.prek3": "PK3",
+    "kernel_r5.own_page": "K3",
+    "kernel_r5.k4": "K4",
+    "kernel_r5.k4b": "K4b",
+    "loader": "K5",
+    "delivery": "D5",
+}
+LAYER_GATE_SCOPE: dict[str, dict[str, bool]] = {
+    "entry": {},
+    "arw": {"arw": True},
+    "r3": {"arw": True, "r3": True},
+    "gpu_abi": {"gpu": True},
+    "kernel_r4.k1a": {"kernel": True},
+    "kernel_r4.k2": {"kernel": True},
+    "kernel_r4.k1b": {"kernel": True},
+    "kernel_r5.prek3": {"kernel": True},
+    "kernel_r5.own_page": {"kernel": True},
+    "kernel_r5.k4": {"kernel": True},
+    "kernel_r5.k4b": {"kernel": True},
+    "loader": {"kernel": True, "loader": True},
+    "delivery": {},
+}
+LAYER_GATE_REQUIRES_OFFSETS: dict[str, bool] = {
+    layer: layer not in {"entry", "delivery"} for layer in LAYERS
+}
+GATE_REGISTRY_PATH = Path(__file__).resolve().parents[1] / "schemas" / "rs-gate-registry.json"
+GATE_REGISTRY_SCHEMA = "rs-gate-registry/1"
 
 # Canonical own-evidence fields.  A layer is ready only when every field below
 # is present, tagged in required_by, own-provenanced, hashed, and at level.
@@ -64,11 +111,9 @@ REQUIRED_FIELDS: dict[str, dict[str, dict[str, Any]]] = {
         "entry.own_entry_run": {"kinds": {"entry_run", "console_log"}, "min_level": 2},
     },
     "arw": {
-        "arw.marked_object_target": {"kinds": {"arw_layout"}, "min_level": 2},
         "arw.read_write_retarget_restore": {"kinds": {"arw_run", "console_log"}, "min_level": 2},
     },
     "r3": {
-        "r3.native_call_6arg_proof": {"kinds": {"native_call_proof"}, "min_level": 2},
         "r3.sysent_arity_check": {"kinds": {"sysent_arity", "console_log"}, "min_level": 1},
         "r3.own_run": {"kinds": {"r3_run", "console_log"}, "min_level": 2},
     },
@@ -85,6 +130,11 @@ REQUIRED_FIELDS: dict[str, dict[str, dict[str, Any]]] = {
     "kernel_r4.k1b": {
         "kernel_r4.k1b.fake_pipe_rw": {"kinds": {"kernel_rw", "console_log"}, "min_level": 3},
     },
+    "kernel_r5.prek3": {
+        "kernel_r5.prek3.walk_check": {"kinds": {"prek3_walk", "console_log"}, "min_level": 3},
+        "kernel_r5.prek3.exec_report": {"kinds": {"prek3_exec", "console_log"}, "min_level": 3},
+        "kernel_r5.prek3.restore_report": {"kinds": {"prek3_restore", "console_log"}, "min_level": 3},
+    },
     "kernel_r5.own_page": {
         "kernel_r5.own_page.proof": {"kinds": {"own_page_proof"}, "min_level": 3},
     },
@@ -96,13 +146,18 @@ REQUIRED_FIELDS: dict[str, dict[str, dict[str, Any]]] = {
     },
     "loader": {
         "loader.start": {"kinds": {"loader_proof", "console_log"}, "min_level": 4},
-        "loader.nonce_hash_proof": {"kinds": {"nonce_proof", "loader_proof"}, "min_level": 4},
+        "loader.wrong_hash_refusal_first": {"kinds": {"loader_refusal", "console_log"}, "min_level": 4},
+        "loader.begin_commit_server_token": {"kinds": {"loader_proof", "console_log"}, "min_level": 4},
+        "loader.result_page_start_marker": {"kinds": {"k5_result", "loader_proof"}, "min_level": 4},
+        "loader.replay_refusal": {"kinds": {"loader_replay", "console_log"}, "min_level": 4},
     },
     "delivery": {
         "delivery.m2_tile": {"kinds": {"delivery_tile", "console_log"}, "min_level": 2},
         "delivery.m3_handoff": {"kinds": {"delivery_handoff", "console_log"}, "min_level": 4},
     },
 }
+
+CANONICAL_LOADER_FIELDS = set(REQUIRED_FIELDS["loader"])
 
 T2_STAGES = ["copyin", "mmap", "dmap", "mprotect", "stub", "flow"]
 T2_REFERENCE_PROOF = "t2_all_six"
@@ -207,11 +262,94 @@ def _load_kdump_verify():
     return module
 
 
+def _load_calibrate_tool():
+    tool = Path(__file__).resolve().parent / "rs_calibrate_1442.py"
+    spec = importlib.util.spec_from_file_location("rs_calibrate_1442_tool", tool)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {tool}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 KDUMP = _load_kdump_verify()
+CALIBRATE = _load_calibrate_tool()
 
 
 def fail(code: str, message: str, exit_code: int = EXIT_REJECT):
     raise CapabilityError(code, message, exit_code)
+
+
+def load_gate_registry(path: Path | None = None) -> dict[str, Any]:
+    registry_path = path if path is not None else GATE_REGISTRY_PATH
+    try:
+        registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise CapabilityError("GATE_REGISTRY_MISSING", f"cannot read {registry_path}: {exc}")
+    except ValueError as exc:
+        raise CapabilityError("GATE_REGISTRY_INVALID", f"invalid JSON in {registry_path}: {exc}")
+    if not isinstance(registry, dict) or registry.get("schema") != GATE_REGISTRY_SCHEMA:
+        fail("GATE_REGISTRY_INVALID", f"gate registry schema must be {GATE_REGISTRY_SCHEMA!r}")
+    gates = registry.get("gates")
+    if not isinstance(gates, dict) or not gates:
+        fail("GATE_REGISTRY_INVALID", "gate registry has no gates")
+    for gate, entry in gates.items():
+        if not isinstance(gate, str) or not gate:
+            fail("GATE_REGISTRY_INVALID", "gate id must be a non-empty string")
+        if not isinstance(entry, dict):
+            fail("GATE_REGISTRY_INVALID", f"gate {gate} must be an object")
+        for key in ("lane", "prerequisites", "scope", "hash_keys", "requires_offsets"):
+            if key not in entry:
+                fail("GATE_REGISTRY_INVALID", f"gate {gate} lacks {key}")
+        scope = entry["scope"]
+        if not isinstance(scope, dict) or any(not isinstance(v, bool) for v in scope.values()):
+            fail("GATE_REGISTRY_INVALID", f"gate {gate}.scope must be a boolean object")
+        pre = entry["prerequisites"]
+        if not isinstance(pre, list) or any(not isinstance(p, str) for p in pre):
+            fail("GATE_REGISTRY_INVALID", f"gate {gate}.prerequisites must be a string list")
+        if not isinstance(entry["requires_offsets"], bool):
+            fail("GATE_REGISTRY_INVALID", f"gate {gate}.requires_offsets must be a boolean")
+    for gate, entry in gates.items():
+        for prereq in entry["prerequisites"]:
+            if prereq not in gates:
+                fail("GATE_REGISTRY_INVALID", f"gate {gate} has unknown prerequisite {prereq!r}")
+    return registry
+
+
+def validate_layer_gates(registry: dict[str, Any]) -> dict[str, str]:
+    gates = registry.get("gates")
+    if not isinstance(gates, dict):
+        fail("GATE_REGISTRY_INVALID", "gate registry has no gates object")
+    if set(LAYER_GATES) != set(LAYERS):
+        fail("GATE_REGISTRY_MISMATCH", "LAYER_GATES must cover exactly LAYERS")
+    for layer in LAYERS:
+        if layer not in LAYER_GATE_SCOPE or layer not in LAYER_GATE_REQUIRES_OFFSETS:
+            fail("GATE_REGISTRY_MISMATCH", f"layer {layer} lacks a gate scope/offsets expectation")
+        for dep in LAYER_DEPS.get(layer, []):
+            if dep not in LAYERS:
+                fail("GATE_REGISTRY_MISMATCH", f"layer {layer} depends on unknown layer {dep!r}")
+        gate = LAYER_GATES[layer]
+        if gate not in gates:
+            fail("GATE_REGISTRY_MISSING", f"layer {layer} maps to unknown gate {gate!r}")
+        entry = gates[gate]
+        if entry.get("scope") != LAYER_GATE_SCOPE[layer]:
+            fail(
+                "GATE_REGISTRY_MISMATCH",
+                f"layer {layer} -> {gate} scope {entry.get('scope')} != {LAYER_GATE_SCOPE[layer]}",
+            )
+        if entry.get("requires_offsets") is not LAYER_GATE_REQUIRES_OFFSETS[layer]:
+            fail(
+                "GATE_REGISTRY_MISMATCH",
+                f"layer {layer} -> {gate} requires_offsets mismatch",
+            )
+        for prereq in entry.get("prerequisites", []):
+            if prereq not in gates:
+                fail("GATE_REGISTRY_MISSING", f"gate {gate} prerequisite {prereq!r} is not registered")
+    return {layer: LAYER_GATES[layer] for layer in LAYERS}
+
+
+GATE_REGISTRY = load_gate_registry()
+LAYER_GATE_MAP = validate_layer_gates(GATE_REGISTRY)
 
 
 def canonical_json(value: Any) -> str:
@@ -569,9 +707,125 @@ def extract_own_page_proof(field: dict[str, Any]) -> str | None:
     return None
 
 
+def _load_json_artifact(path: Path, artifact_key: str, what: str) -> tuple[Any, bytes]:
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        fail("CALIBRATION_INVALID", f"cannot read {what} artifact {artifact_key}: {exc}")
+    try:
+        return json.loads(raw.decode("utf-8")), raw
+    except (UnicodeDecodeError, ValueError) as exc:
+        fail("CALIBRATION_INVALID", f"invalid JSON in {what} artifact {artifact_key}: {exc}")
+
+
+def validate_calibration_binding(
+    key: str,
+    field: dict[str, Any],
+    artifacts: dict[str, Any],
+    resolved: dict[str, Path],
+) -> None:
+    """Require facts+audit+registry hash bindings for a non-reference calibration field."""
+    if field.get("provenance") == "reference_only":
+        return
+    evidence = field.get("evidence")
+    if not isinstance(evidence, dict):
+        fail("CALIBRATION_BINDING_MISSING", f"{key} lacks evidence object")
+    facts_evidence = evidence.get("facts")
+    audit_key = evidence.get("audit")
+    registry_key = evidence.get("artifact")
+    if (
+        not isinstance(facts_evidence, dict)
+        or set(facts_evidence) != {"webkit", "libkernel"}
+        or not all(isinstance(v, str) and v for v in facts_evidence.values())
+        or not isinstance(audit_key, str)
+        or not audit_key
+        or not isinstance(registry_key, str)
+        or not registry_key
+    ):
+        fail(
+            "CALIBRATION_BINDING_MISSING",
+            f"{key}.evidence must bind artifact (registry), facts.webkit, facts.libkernel and audit",
+        )
+    named = {
+        "registry": registry_key,
+        "audit": audit_key,
+        "facts.webkit": facts_evidence["webkit"],
+        "facts.libkernel": facts_evidence["libkernel"],
+    }
+    for label, artifact_key in named.items():
+        if artifact_key not in artifacts:
+            fail("MISSING_ARTIFACT", f"{key} references missing {label} artifact {artifact_key!r}")
+        if artifact_key not in resolved:
+            fail("MISSING_ARTIFACT", f"{key} references unresolved {label} artifact {artifact_key!r}")
+        if artifacts[artifact_key].get("provenance") not in OWN_PROVENANCE:
+            fail(
+                "PROVENANCE_MISMATCH",
+                f"{key} {label} artifact {artifact_key} is not own-provenanced",
+            )
+    registry_doc, _raw_registry = _load_json_artifact(
+        resolved[registry_key], registry_key, "calibration registry"
+    )
+    webkit_facts, raw_webkit = _load_json_artifact(
+        resolved[facts_evidence["webkit"]], facts_evidence["webkit"], "webkit calibration facts"
+    )
+    kernel_facts, raw_kernel = _load_json_artifact(
+        resolved[facts_evidence["libkernel"]], facts_evidence["libkernel"], "libkernel calibration facts"
+    )
+    audit_doc, raw_audit = _load_json_artifact(resolved[audit_key], audit_key, "calibration audit")
+    if not isinstance(registry_doc, dict) or registry_doc.get("schema") != CALIBRATION_REGISTRY_SCHEMA:
+        fail("CALIBRATION_INVALID", f"{key} registry artifact must be {CALIBRATION_REGISTRY_SCHEMA}")
+    if not isinstance(webkit_facts, dict) or webkit_facts.get("schema") != CALIBRATION_FACTS_SCHEMA:
+        fail("CALIBRATION_INVALID", f"{key} webkit facts artifact has wrong schema")
+    if not isinstance(kernel_facts, dict) or kernel_facts.get("schema") != CALIBRATION_FACTS_SCHEMA:
+        fail("CALIBRATION_INVALID", f"{key} libkernel facts artifact has wrong schema")
+    if not isinstance(audit_doc, dict) or audit_doc.get("schema") != CALIBRATION_AUDIT_SCHEMA:
+        fail("CALIBRATION_INVALID", f"{key} audit artifact has wrong schema")
+    try:
+        CALIBRATE.verify_registry_object(
+            registry_doc,
+            {"webkit": webkit_facts, "libkernel": kernel_facts},
+            facts_raw_by_kind={"webkit": raw_webkit, "libkernel": raw_kernel},
+            audit_doc=audit_doc,
+            audit_raw=raw_audit,
+        )
+    except CALIBRATE.CalibrationError as exc:
+        if exc.code in ("REGISTRY_TAMPERED", "BOOLEAN_TAMPER", "REGISTRY_MISMATCH"):
+            code = "CALIBRATION_TAMPERED"
+        elif exc.code in ("STALE_FACTS", "AUDIT_MISMATCH"):
+            code = "CALIBRATION_STALE"
+        elif exc.code in ("REJECT_1422_HASH", "ELF_SOURCE_MISMATCH"):
+            code = "CALIBRATION_SOURCE"
+        else:
+            code = "CALIBRATION_INVALID"
+        fail(code, f"{key}: {exc.code}: {exc.message}")
+    value = field.get("value")
+    registry_offsets = registry_doc.get("offsets")
+    if not isinstance(value, dict):
+        fail("CALIBRATION_MISMATCH", f"{key}.value must be the offsets object bound by the registry")
+    if not isinstance(registry_offsets, dict) or not registry_offsets:
+        fail("CALIBRATION_INVALID", f"{key} registry has no offsets")
+    if set(value) != set(registry_offsets):
+        fail("CALIBRATION_MISMATCH", f"{key}.value keys do not match the registry offsets")
+    for offset_key, expected in registry_offsets.items():
+        actual = parse_hex(value.get(offset_key))
+        wanted = parse_hex(expected)
+        if actual is None or wanted is None or actual != wanted:
+            fail(
+                "CALIBRATION_MISMATCH",
+                f"{key}.value.{offset_key} does not match registry offset {expected!r}",
+            )
+    if registry_doc.get("derived") is not True or registry_doc.get("ownCalibration") is not True:
+        fail("CALIBRATION_INVALID", f"{key} registry must be derived and own-calibrated")
+    if registry_doc.get("consoleVerified") is not False:
+        fail("CALIBRATION_TAMPERED", f"{key} registry consoleVerified must stay false")
+    if registry_doc.get("layoutProvenance") != "inherited-pending-console":
+        fail("CALIBRATION_INVALID", f"{key} registry layoutProvenance mismatch")
+
+
 def validate_fields(
     manifest: dict[str, Any],
     artifacts: dict[str, Any],
+    resolved: dict[str, Path],
     firmware: str,
     t2: dict[str, Any] | None,
 ) -> dict[str, Any]:
@@ -594,6 +848,14 @@ def validate_fields(
         kind = field.get("kind")
         if not isinstance(kind, str) or not kind.strip():
             fail("BAD_FIELD", f"field {key}.kind is missing")
+        if key.startswith("loader.") and "nonce" in key.lower():
+            fail("STALE_FIELD", f"field {key} uses a removed client-token loader field")
+        if "nonce" in kind.lower() and kind.lower().endswith("_proof"):
+            fail("STALE_FIELD", f"field {key} uses a removed client-token proof kind")
+        if key.startswith("loader.") and key not in CANONICAL_LOADER_FIELDS:
+            fail("UNKNOWN_LOADER_FIELD", f"field {key} is not a canonical loader handshake field")
+        if key.startswith("gpu_abi.") and key not in REQUIRED_FIELDS["gpu_abi"]:
+            fail("UNKNOWN_GPU_ABI_FIELD", f"field {key} is not a canonical gpu_abi field")
         prov = field.get("provenance")
         if prov not in FIELD_PROVENANCE:
             fail("MISSING_PROVENANCE", f"field {key} has bad provenance {prov!r}")
@@ -651,6 +913,9 @@ def validate_fields(
 
         check_field_placeholders(key, field)
         check_cross_build(key, field, firmware)
+
+        if key == CALIBRATION_FIELD:
+            validate_calibration_binding(key, field, artifacts, resolved)
 
         if key in required_kind_map and required_kind_map[key]["layer"] in required_by:
             allowed = required_kind_map[key]["kinds"]
@@ -851,7 +1116,7 @@ def validate_manifest(
     match, firmware, spec = validate_match(manifest)
     t2 = validate_t2(manifest)
     artifacts, resolved = validate_artifacts(manifest, root)
-    fields = validate_fields(manifest, artifacts, firmware, t2)
+    fields = validate_fields(manifest, artifacts, resolved, firmware, t2)
     dump_summary = validate_dump(fields, artifacts, resolved, firmware, spec, dump_verify_payload)
     ready_layers, blocked_by = compute_readiness(fields, t2)
 
@@ -871,6 +1136,11 @@ def validate_manifest(
         "validator": VALIDATOR,
         "evidence_digest": evidence_digest,
         "dump_verification": dump_summary,
+        "gate_registry": {
+            "schema": GATE_REGISTRY["schema"],
+            "registry_id": GATE_REGISTRY["registry_id"],
+        },
+        "layer_gates": dict(LAYER_GATE_MAP),
     }
     return out
 

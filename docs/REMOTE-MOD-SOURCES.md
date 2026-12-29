@@ -156,18 +156,19 @@ mailbox requests. Host workflow:
 4. Open **Flan Mod Menu → Mods → Browse mods** on the console and stage an
    entry. The loader writes `/data/rs/mailbox/<id>.stage` (safe mode blocks
    it).
-5. On the host, download, verify and stage every pending marker:
+5. On the host, run the background FTP worker (or use the offline
+   `mailbox` command with a local mailbox folder):
 
    ```sh
-   python3.11 tools/modbrowser/rs-modbrowser mailbox catalog/mods.json \
-       --mailbox /path/to/console/data/rs/mailbox --target ./staging
+   python3.11 tools/modbrowser/rs-modbrowser watch catalog/remote.json \
+       --host 192.168.4.103 --target ./staging --interval 2
    ```
 
-   Successful installs remove their marker; failed or unknown ids keep the
-   marker and return an error. Copy the staged output to the console
-   (`/data/rs/mods/` for `decl`, or VIModLoader's `/data/GTAVI-MODS` layout
-   for PC mods and vehicle packs). The loader also reports `QUEUED` for a
-   valid mailbox marker on the next boot.
+   The worker downloads, verifies and uploads each mod to the console, writes
+   `/data/rs/staged/<id>.installed`, and removes the marker only after
+   success; failures stay pending for retry. The loader refreshes the mapped
+   catalog states and the open menu changes `QUEUED` to `INSTALLED`. The
+   console has no network code.
 
 ## Files and tests
 
@@ -177,5 +178,6 @@ mailbox requests. Host workflow:
 - `tools/modbrowser/tests/test_remote.py` — 14 tests with a local HTTPS
   fixture server (no real network needed; live Nexus browse verified empty
   on 2026-12-28)
-- Run all host browser tests: 41 tests pass (`25` existing + `14` remote +
-  `2` mailbox workflow). Console menu/core tests: 143 pass.
+- Run all host browser tests: 54 tests pass (`25` existing + `14` remote +
+  `2` mailbox workflow + `13` FTP worker/tree tests). Console menu/core
+  tests: 144 pass.

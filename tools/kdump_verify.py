@@ -104,6 +104,37 @@ VMID_SHAPE = {
     },
 }
 
+PAGERTAB_OFFSET = 0xE13E00
+PAGERTAB_COUNT = 13
+# data-relative pager-table pointers; identical in both pinned dumps.
+PAGERTAB_RELATIVE = (
+    0xE37170,
+    0xDE2270,
+    0x1546400,
+    0x1556930,
+    0x18BA740,
+    0xE13DB8,
+    0xE14A70,
+    0x153DA50,
+    0xE13DB8,
+    0xE09DF0,
+    0x18A2490,
+    0x18B04F0,
+    0x1556978,
+)
+PAGERTAB_SPECIAL = {2: 0x1546400, 5: 0xE13DB8, 7: 0x153DA50, 8: 0xE13DB8}
+VM_PHYS_SEGS_OFFSET = 0x2A3D9A0
+VM_PHYS_SEG_STRIDE = 0x28
+VM_PHYS_SEG_COUNT = 9
+VM_PHYS_SEG_ZERO_OFF = 0x168
+VM_PHYS_SEG_GAP = (0x64000000, 0x6482C000)
+
+KLOG_DIPSW161_LINE = "dipsw(161) == 0 NPTXO Path Enabled"
+KLOG_DIPSW161_SHA256 = "6646de912b7f305b8850276f95b7a656af81cecbe1ce5e13bbe01cf033869ecb"
+KLOG_DEFAULT_1442 = (
+    PROJECT_ROOT / "dist-github" / "ps5-save-manager" / "kernel-dump-14.42" / "klog.txt"
+)
+
 PAID_FALLBACK_OFFSET = 0x20A4690
 PAID_MAX_SLOTS = 200
 PAID_EXPECTED_ENTRIES = (
@@ -169,15 +200,34 @@ SPECS: dict[str, dict[str, Any]] = {
         "sysent_digest": "1eef3a25dc92e0fc91c303146aa7aaeb61acebee640503dcb782faf00247f16d",
         "nosys_off": 0x255680,
         "selected_sysent": {
+            5: {"name": "open", "narg": 3, "off": 0x255730},
             20: {"name": "getpid", "narg": 0, "off": 0x255228},
             24: {"name": "getuid", "narg": 0, "off": 0x255250},
             25: {"name": "geteuid", "narg": 0, "off": 0x255258},
+            54: {"name": "ioctl", "narg": 3, "off": 0x2557D8},
             74: {"name": "mprotect", "narg": 3, "off": 0x255808},
             477: {"name": "mmap", "narg": 6, "off": 0x255BA0},
+            480: {"name": "ftruncate", "narg": 2, "off": 0x255BB8},
+            482: {"name": "shm_open", "narg": 3, "off": 0x255BC8},
             533: {"name": "jitshm_create", "narg": 3, "off": 0x255C10},
             534: {"name": "jitshm_alias", "narg": 2, "off": 0x255C18},
             585: {"name": "is_in_sandbox", "narg": 0, "off": 0x255D18},
             687: {"name": "pipe2", "narg": 2, "off": 0x2562E8},
+        },
+        "numeric_sysent": {
+            # Numbers/arities/handlers only. Names are NOT assigned here.
+            1: {"narg": 1, "off": 0x255710},
+            2: {"narg": 0, "off": 0x255718},
+            3: {"narg": 3, "off": 0x255720},
+            4: {"narg": 3, "off": 0x255728},
+            6: {"narg": 1, "off": 0x255738},
+            7: {"narg": 4, "off": 0x255740},
+            59: {"narg": 3, "off": 0x2557F0},
+            73: {"narg": 2, "off": 0x255800},
+            133: {"narg": 6, "off": 0x255908},
+            203: {"narg": 2, "off": 0x255988},
+            563: {"narg": 1, "off": 0x255CE8},
+            588: {"narg": 3, "off": 0x255D28},
         },
         "ops": {
             "pipe_ops": {
@@ -252,15 +302,34 @@ SPECS: dict[str, dict[str, Any]] = {
         "sysent_digest": "f4c99c639b999378eae2bc542758f6c3559f242fbafc2733ea3cf7db74ef89bb",
         "nosys_off": 0x2554D0,
         "selected_sysent": {
+            5: {"name": "open", "narg": 3, "off": 0x255580},
             20: {"name": "getpid", "narg": 0, "off": 0x255078},
             24: {"name": "getuid", "narg": 0, "off": 0x2550A0},
             25: {"name": "geteuid", "narg": 0, "off": 0x2550A8},
+            54: {"name": "ioctl", "narg": 3, "off": 0x255628},
             74: {"name": "mprotect", "narg": 3, "off": 0x255658},
             477: {"name": "mmap", "narg": 6, "off": 0x2559F0},
+            480: {"name": "ftruncate", "narg": 2, "off": 0x255A08},
+            482: {"name": "shm_open", "narg": 3, "off": 0x255A18},
             533: {"name": "jitshm_create", "narg": 3, "off": 0x255A60},
             534: {"name": "jitshm_alias", "narg": 2, "off": 0x255A68},
             585: {"name": "is_in_sandbox", "narg": 0, "off": 0x255B68},
             687: {"name": "pipe2", "narg": 2, "off": 0x256138},
+        },
+        "numeric_sysent": {
+            # Numbers/arities/handlers only. Names are NOT assigned here.
+            1: {"narg": 1, "off": 0x255560},
+            2: {"narg": 0, "off": 0x255568},
+            3: {"narg": 3, "off": 0x255570},
+            4: {"narg": 3, "off": 0x255578},
+            6: {"narg": 1, "off": 0x255588},
+            7: {"narg": 4, "off": 0x255590},
+            59: {"narg": 3, "off": 0x255640},
+            73: {"narg": 2, "off": 0x255650},
+            133: {"narg": 6, "off": 0x255758},
+            203: {"narg": 2, "off": 0x2557D8},
+            563: {"narg": 1, "off": 0x255B38},
+            588: {"narg": 3, "off": 0x255B78},
         },
         "ops": {
             "pipe_ops": {
@@ -449,6 +518,27 @@ def verify_sysent(fw: str, data: bytes) -> dict[str, Any]:
             "SYSENT_MISMATCH",
             f"sysent[{number}] {expected['name']} call {call:#x} mismatch",
         )
+    numeric_out: dict[str, Any] = {}
+    for number, expected in spec["numeric_sysent"].items():
+        _check(
+            number not in spec["selected_sysent"],
+            "INTERNAL",
+            f"sysent[{number}] is both named and numeric-only",
+        )
+        entry = SYSENT_TABLE_OFF + number * SYSENT_ENTRY_SIZE
+        narg = read_u32(data, entry, f"sysent[{number}].narg")
+        call = read_u64(data, entry + 8, f"sysent[{number}].sy_call")
+        _check(narg == expected["narg"], "SYSENT_MISMATCH", f"sysent[{number}] narg {narg} mismatch")
+        _check(
+            call == spec["text_base"] + expected["off"],
+            "SYSENT_MISMATCH",
+            f"sysent[{number}] numeric handler call {call:#x} mismatch",
+        )
+        numeric_out[str(number)] = {
+            "narg": narg,
+            "handler": hex(call),
+            "label": "numeric-only",
+        }
     return {
         "passed": True,
         "sv_size": hex(sv_size),
@@ -465,6 +555,7 @@ def verify_sysent(fw: str, data: bytes) -> dict[str, Any]:
             }
             for number, item in spec["selected_sysent"].items()
         },
+        "numeric": numeric_out,
     }
 
 
@@ -540,6 +631,134 @@ def verify_ops(fw: str, data: bytes) -> dict[str, Any]:
             "qwords": [hex(q) for q in qwords],
         }
     return out
+
+
+def verify_pagertab(fw: str, data: bytes) -> dict[str, Any]:
+    spec = SPECS[fw]
+    values = [
+        read_u64(data, PAGERTAB_OFFSET + 8 * index, f"pagertab[{index}]")
+        for index in range(PAGERTAB_COUNT)
+    ]
+    expected = [spec["data_base"] + rel for rel in PAGERTAB_RELATIVE]
+    for index, (value, want) in enumerate(zip(values, expected)):
+        _check(
+            value == want,
+            "PAGERTAB_MISMATCH",
+            f"pagertab[{index}] {value:#x} != {want:#x}",
+        )
+    _check(values[5] == values[8], "PAGERTAB_MISMATCH", "pagertab[5] != pagertab[8]")
+    for index, rel in PAGERTAB_SPECIAL.items():
+        _check(
+            values[index] == spec["data_base"] + rel,
+            "PAGERTAB_MISMATCH",
+            f"pagertab[{index}] special anchor mismatch",
+        )
+    return {
+        "passed": True,
+        "offset": hex(PAGERTAB_OFFSET),
+        "count": PAGERTAB_COUNT,
+        "data_relative": [hex(value - spec["data_base"]) for value in values],
+        "static_va": hex(spec["static_data_base"] + PAGERTAB_OFFSET),
+        "runtime_va": hex(spec["data_base"] + PAGERTAB_OFFSET),
+        "special": {
+            "2": hex(values[2]),
+            "5_eq_8": values[5] == values[8],
+            "7": hex(values[7]),
+        },
+        "note": "golden-dump pointer table shape; K2 requires live readback",
+    }
+
+
+def verify_vm_phys_segs(fw: str, data: bytes) -> dict[str, Any]:
+    spec = SPECS[fw]
+    entries: list[dict[str, str]] = []
+    prev_end = 0
+    for index in range(VM_PHYS_SEG_COUNT):
+        off = VM_PHYS_SEGS_OFFSET + index * VM_PHYS_SEG_STRIDE
+        start = read_u64(data, off, f"vm_phys_segs[{index}].start")
+        end = read_u64(data, off + 8, f"vm_phys_segs[{index}].end")
+        dmap = read_u64(data, off + 0x10, f"vm_phys_segs[{index}].dmap")
+        zero = read_u64(data, off + 0x18, f"vm_phys_segs[{index}].zero")
+        data_ptr = read_u64(data, off + 0x20, f"vm_phys_segs[{index}].data")
+        _check(start < end, "VM_PHYS_SEGS_MISMATCH", f"segment {index} start >= end")
+        _check(
+            _is_page_aligned(start) and _is_page_aligned(end),
+            "VM_PHYS_SEGS_MISMATCH",
+            f"segment {index} not page aligned",
+        )
+        if index:
+            _check(prev_end <= start, "VM_PHYS_SEGS_MISMATCH", f"segment {index} overlaps previous")
+        _check(is_kernel_pointer(dmap), "VM_PHYS_SEGS_MISMATCH", f"segment {index} dmap not canonical")
+        _check(zero == 0, "VM_PHYS_SEGS_MISMATCH", f"segment {index} q3 {zero:#x} != 0")
+        _check(is_kernel_pointer(data_ptr), "VM_PHYS_SEGS_MISMATCH", f"segment {index} data ptr not canonical")
+        entries.append(
+            {
+                "start": hex(start),
+                "end": hex(end),
+                "dmap": hex(dmap),
+                "data": hex(data_ptr),
+            }
+        )
+        prev_end = end
+    term_off = VM_PHYS_SEGS_OFFSET + VM_PHYS_SEG_ZERO_OFF
+    _check(VM_PHYS_SEG_ZERO_OFF == VM_PHYS_SEG_COUNT * VM_PHYS_SEG_STRIDE, "INTERNAL", "segment zero offset mismatch")
+    for rel in range(0, VM_PHYS_SEG_STRIDE, 8):
+        value = read_u64(data, term_off + rel, f"vm_phys_segs.term+0x{rel:x}")
+        _check(value == 0, "VM_PHYS_SEGS_MISMATCH", f"terminator +0x{rel:x} {value:#x} != 0")
+    gap_start, gap_end = VM_PHYS_SEG_GAP
+    seg4_end = read_u64(data, VM_PHYS_SEGS_OFFSET + 4 * VM_PHYS_SEG_STRIDE + 8, "seg4.end")
+    seg5_start = read_u64(data, VM_PHYS_SEGS_OFFSET + 5 * VM_PHYS_SEG_STRIDE, "seg5.start")
+    _check(
+        seg4_end == gap_start and seg5_start == gap_end,
+        "VM_PHYS_SEGS_MISMATCH",
+        f"gap {seg4_end:#x}-{seg5_start:#x} != {gap_start:#x}-{gap_end:#x}",
+    )
+    return {
+        "passed": True,
+        "offset": hex(VM_PHYS_SEGS_OFFSET),
+        "stride": hex(VM_PHYS_SEG_STRIDE),
+        "count": VM_PHYS_SEG_COUNT,
+        "zero_terminator_offset": hex(term_off),
+        "gap": [hex(gap_start), hex(gap_end)],
+        "entries": entries,
+        "note": "boot-time physical layout; entries vary per boot, gap/count/shape are gated",
+    }
+
+
+def verify_klog_dipsw(path: Path, *, expected_sha256: str | None = None) -> dict[str, Any]:
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise VerifyError("KLOG_MISMATCH", f"cannot read klog {path}: {exc}")
+    digest = hashlib.sha256(raw).hexdigest()
+    if expected_sha256 is not None:
+        _check(
+            digest == expected_sha256,
+            "KLOG_MISMATCH",
+            f"klog sha256 {digest} != {expected_sha256}",
+        )
+    text = raw.decode("utf-8", errors="replace")
+    matches = [
+        (line_no, line.strip())
+        for line_no, line in enumerate(text.splitlines(), start=1)
+        if line.strip() == KLOG_DIPSW161_LINE
+    ]
+    _check(len(matches) == 1, "KLOG_MISMATCH", f"dipsw(161) line count {len(matches)} != 1")
+    line_no, line = matches[0]
+    return {
+        "passed": True,
+        "present": True,
+        "checked": True,
+        "record_only": True,
+        "path": str(path),
+        "sha256": digest,
+        "line_no": line_no,
+        "line": line,
+        "nptxo_path_enabled_logged": True,
+        "nptxo_call_authorized": False,
+        "note": "log state only; nptxo is never called and this is never a gate",
+    }
 
 
 def verify_pmap_dmap(fw: str, data: bytes) -> dict[str, Any]:
@@ -1119,6 +1338,8 @@ def verify_firmware(fw: str, data: bytes, *, check_hash: bool = True) -> dict[st
         "sysentvec_extra": verify_sysentvec_extra(fw, data),
         "sysentvec_static": verify_sysentvec_static(fw, data),
         "ops": verify_ops(fw, data),
+        "pagertab": verify_pagertab(fw, data),
+        "vm_phys_segs": verify_vm_phys_segs(fw, data),
         "pmap_dmap": verify_pmap_dmap(fw, data),
         "vmid": verify_vmid(fw, data),
         "paid_fallback": verify_paid_fallback_list(fw, data),
@@ -1158,6 +1379,19 @@ def load_dump(fw: str, path: Path) -> tuple[bytes, dict[str, Any]]:
     result["path"] = str(path)
     result["info_txt"] = info
     result["calibration"] = verify_calibration_json(fw, data)
+    klog_path = Path(path).parent / "klog.txt"
+    if not klog_path.is_file() and fw == "14.42" and KLOG_DEFAULT_1442.is_file():
+        klog_path = KLOG_DEFAULT_1442
+    if klog_path.is_file():
+        result["klog"] = verify_klog_dipsw(klog_path, expected_sha256=KLOG_DIPSW161_SHA256)
+    else:
+        result["klog"] = {
+            "passed": True,
+            "present": False,
+            "checked": False,
+            "record_only": True,
+            "note": "no klog.txt next to this dump; dipsw(161) log state not checked",
+        }
     return data, result
 
 
@@ -1323,6 +1557,14 @@ def print_human(result: dict[str, Any]) -> None:
         print(f"  ops: pipe_ops q0={item['checks']['ops']['pipe_ops']['qwords'][0]}")
         print(f"  dmap: {item['checks']['pmap_dmap']['dmap']} (runtime only)")
         print(f"  build: {item['checks']['build']['string']}")
+        print(
+            f"  pager: [{item['checks']['pagertab']['count']}] entries, [5]==[8], "
+            f"[7]={item['checks']['pagertab']['special']['7']}"
+        )
+        print(f"  phys_segs: {item['checks']['vm_phys_segs']['count']} entries, gap {item['checks']['vm_phys_segs']['gap']}")
+        klog = item.get("klog", {})
+        if klog.get("checked"):
+            print(f"  klog: line {klog['line_no']} {klog['line']!r} (record only)")
         print(f"  security: {item['checks']['security']['security_flags']} (record only)")
     if result["cross"]:
         print(

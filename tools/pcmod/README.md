@@ -40,6 +40,11 @@ python3.11 tools/pcmod/rs-pcmod verify ./out/mymod.pcm
 
 # Show the compatibility report for a package
 python3.11 tools/pcmod/rs-pcmod report ./out/mymod.pcm
+
+# Host-only preflight plan for a mod folder, a local copy of the VIModLoader
+# layout, or a .pcm package (no console, network or mod code)
+python3.11 tools/pcmod/rs-pcmod plan ./MyMod --json
+python3.11 tools/pcmod/rs-pcmod plan ./GTAVI-MODS --layout library --out plan.json
 ```
 
 Commands:
@@ -49,6 +54,7 @@ rs-pcmod inspect PATH [--json]
 rs-pcmod convert MOD_DIR --out FILE.pcm [--id ID] [--name NAME] [--strict] [--force] [--json]
 rs-pcmod verify FILE.pcm [--json]
 rs-pcmod report FILE.pcm [--json]
+rs-pcmod plan PATH [--json] [--out FILE] [--force] [--layout auto|mod|library]
 ```
 
 - `--id` must match `^[a-z0-9][a-z0-9_.-]{1,31}$`. The default comes from the
@@ -70,11 +76,50 @@ Exit codes (from [`docs/contracts/RS-PCMOD.md`](../../docs/contracts/RS-PCMOD.md
 | `0` | Success. For `convert`: package written and every image is loadable. |
 | `1` | Usage error (bad command line). |
 | `2` | Invalid input or package, structural conversion failure, or a strict gap. No package is written. |
-| `3` | Package written, but at least one image is not loadable (non-strict `convert`). |
+| `3` | Package written with gaps (non-strict `convert`), or a plan was built but at least one mod is blocked. |
 | `4` | I/O error (cannot read input or cannot write output). |
 
 `convert` writes to a temporary file in the output folder and renames it on
 success. A failed conversion leaves no partial package.
+
+### Preflight plan (`plan`)
+
+`rs-pcmod plan` is a host-only check. It has no console, FTP, host or port
+options. It accepts one mod folder, one `.pcm` package, or a local folder tree
+in the `/data/GTAVI-MODS` layout, and writes a deterministic `rs-pcmod-plan/1`
+JSON plan. It never runs mod code and writes only the optional `--out` file.
+
+- Top-level symlink inputs are refused (`INPUT_PATH`). Symlinks inside a mod
+  folder are skipped with a warning.
+- `.pcm` inputs are read in streaming mode: only the 80-byte header and the
+  bounded manifest are loaded. The header and manifest CRC-32/SHA-256, strict
+  manifest schema and canonical blob layout are checked; the whole-file
+  `package_sha256` and every image/file blob SHA-256 are computed in 1 MiB
+  chunks without loading blob bytes into memory. A corrupt blob hash produces
+  a blocked plan with blocker `BAD_BLOB_HASH` and exit 3. A package larger than
+  8 GiB is refused with `BAD_LIMIT` before reading.
+- `--layout auto` treats a directory as one mod unless it has clear
+  VIModLoader root markers (`Real Vehicles Pack`, `SuperGTA`, `VI-Emotes` or
+  `VISE`). A normal folder with several DLLs is not split automatically.
+- `--layout mod` forces one mod. `--layout library` splits a library into
+  module+companion-folder mods and standalone folders; root loose files are
+  listed as `unowned`. A companion folder whose normalized name matches more
+  than one module is not attached; it stays a standalone entry and warns
+  `AMBIGUOUS_COMPANION`. A library with no candidate mods (empty folder or
+  VISE-only folder) has top-level blocker `NO_MODS` and exit 3.
+- Blockers: `VEHICLE_PACK`, `NEEDS_VISE`, `UNKNOWN_IMPORT`, `NOT_LOADABLE`,
+  `NO_IMAGE`, `INVALID_INPUT`, plus `BAD_BLOB_HASH` for a `.pcm` package with
+  corrupt image or file bytes. Vehicle-pack and VISE paths are blocked by
+  path even when the manifest role says `data`: `Real Vehicles Pack/...`,
+  `levels.o6tail.partN`, `pack-extras.zip`, `VISE/...`, `plugins/...`,
+  `scripts/...`, `.lua`/`.luau` and `vise.mod.json`.
+- Memory estimates use the console's 16 KiB game page for
+  `image_mapped_bytes`, alongside `image_bytes` and `file_bytes`.
+- `--out` writes a temporary file in the output folder and renames it into
+  place. Without `--force`, an existing output is refused atomically. With
+  `--force`, only an existing regular file can be replaced. The output may
+  never be the input file (even with `--force`), a symlink, a directory or
+  another special file.
 
 ## What gets converted
 
@@ -171,10 +216,11 @@ accepted as 0). A manifest with more than `MAX_JSON_VALUES` JSON values gives
 layout (alignment, order, bounds and exact end of file).
 
 `inspect`, `verify` and `report` hold the whole package in memory, so a large
-package needs enough free RAM. `convert` streams data blobs into the output
-file. PE modules and packages are read with bounded reads (at most the limit
-plus one byte), so an oversized or growing file is rejected without reading
-it without limit.
+package needs enough free RAM. `plan` does not: it holds only the header and
+manifest and streams the whole-file and per-blob SHA-256 hashes in 1 MiB
+chunks. `convert` streams data blobs into the output file. PE modules and
+packages are read with bounded reads (at most the limit plus one byte), so an
+oversized or growing file is rejected without reading it without limit.
 
 ## Limits
 
@@ -254,6 +300,7 @@ tools/pcmod/
     container.py           rs-pcmod/1 writer and strict reader
     convert.py             conversion pipeline
     report.py              compatibility report and text rendering
+    plan.py                host-only preflight planner (rs-pcmod-plan/1)
     cli.py                 command line interface
   tests/
     pe_builder.py          synthetic PE32+ builder

@@ -6,6 +6,8 @@
  */
 #include "rs_mods_page.hpp"
 
+#include "rs_pcmods_page.hpp"
+
 #include "core/host.hpp"
 #include "ol/ol.hpp"
 #include "rs_api.h"
@@ -48,7 +50,7 @@ uint32_t active_page_mod = 0;
 const RsModsBlock *state_block = nullptr;
 bool state_ready = false;
 
-Item top_items[kMaxMods + 8u];
+Item top_items[kMaxMods + 10u];
 Item mod_items_empty[1];
 
 const Host *rsHost() { return ol::host(); }
@@ -389,6 +391,7 @@ void open_mods(const Page & /*page*/) {
     top_items[row++] = Action("Browse mods", openBrowser)
                            .icon(icons::backpack)
                            .about("Open the full-screen mod browser.");
+    top_items[row++] = Submenu("PC mods", pcModsPage).icon(icons::backpack);
     top_items[row++] = Info("Loaded", writeModsStatus).icon(icons::backpack);
     top_items[row++] = Info("Safe mode", writeSafeMode);
     top_items[row++] = Info("Location", writeLocation);

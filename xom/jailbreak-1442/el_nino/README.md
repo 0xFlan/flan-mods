@@ -1,10 +1,13 @@
 > **Wrapper notice (GPL-3.0):** This is a modified PS5 14.42 wrapper of
-> BreadJS/elnino. The DNS and GitHub Pages instructions below, and the list of
-> other firmware versions below, are the upstream project's original text and
-> are not used by this build. This build accepts only the exact
-> `PlayStation 5/14.42` token, loads no remote scripts, and uses the local
-> handoff documented in `../README.md` and `../RUNBOOK.md`. See `VENDOR.md` and
-> `NOTICE.md` for source and modification records.
+> BreadJS/elnino, kept as the generic **El Nino 14.42 Full Jailbreak interim
+> baseline** (the Phase A working stack). It uses a simple dark baseline
+> terminal with an El Nino credit header and major milestone logs. The DNS and
+> GitHub Pages instructions below, and the list of other firmware versions
+> below, are the upstream project's original text and are not used by this
+> build. This build accepts only the exact `PlayStation 5/14.42` token, loads
+> no remote scripts, and uses the local handoff documented in `../README.md`
+> and `../RUNBOOK.md`. See `VENDOR.md` and `NOTICE.md` for source and
+> modification records.
 
 # ElNino
 

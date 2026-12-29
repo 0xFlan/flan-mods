@@ -2,9 +2,10 @@
 
 SPDX-License-Identifier: MIT
 
-Commands: inspect, convert, verify, report. All output is deterministic for
+Commands: inspect, convert, verify, report, plan. All output is deterministic for
 the same inputs and options. The tool never executes input and never follows
-symlinks inside a mod folder.
+symlinks inside a mod folder. `plan` is host-only and has no network or
+console options.
 """
 
 from __future__ import annotations
@@ -12,8 +13,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import stat
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -24,13 +27,17 @@ from .convert import convert_mod
 from .errors import PcmodError
 from .image import convert_pe_image
 from .pe import parse_pe
+from .plan import build_plan, format_plan_text
 from .report import build_report, format_report_text
 
 _DESCRIPTION = (
     "Universal PC mod converter for GTA VI mods. Converts .asi/.dll modules "
     "and data files into one rs-pcmod/1 package without executing them."
 )
-_EPILOG = "Exit codes: 0 ok, 1 usage error, 2 invalid input/package, 3 package written with compatibility gaps, 4 I/O error."
+_EPILOG = (
+    "Exit codes: 0 ok/ready, 1 usage error, 2 invalid input/package, "
+    "3 package written with gaps or plan has blocked mods, 4 I/O error."
+)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -464,6 +471,96 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _lstat_or_none(path: Path) -> os.stat_result | None:
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise PcmodError("IO_ERROR", f"cannot check output path: {exc}") from exc
+
+
+def _check_plan_output(input_path: str, out: Path, force: bool) -> bool:
+    """Validate OUT; return True when it names an existing regular file."""
+
+    try:
+        input_st = os.lstat(input_path)
+    except OSError as exc:
+        raise PcmodError("IO_ERROR", f"cannot stat input path: {exc}") from exc
+    st = _lstat_or_none(out)
+    if st is not None:
+        if stat.S_ISLNK(st.st_mode):
+            raise PcmodError("OUTPUT_EXISTS", f"output path must not be a symlink: {out}")
+        if not stat.S_ISREG(st.st_mode):
+            raise PcmodError("OUTPUT_EXISTS", f"output path is not a regular file: {out}")
+        if stat.S_ISREG(input_st.st_mode) and os.path.samestat(input_st, st):
+            raise PcmodError("OUTPUT_EXISTS", f"output path is the input file: {out}")
+        if not force:
+            raise PcmodError("OUTPUT_EXISTS", f"output already exists: {out}")
+        return True
+    if stat.S_ISREG(input_st.st_mode) and os.path.abspath(out) == os.path.abspath(input_path):
+        raise PcmodError("OUTPUT_EXISTS", f"output path is the input file: {out}")
+    return False
+
+
+def _write_plan_output(result: Any, out: Path, force: bool) -> None:
+    data = (_canonical_json(result.data) + "\n").encode("ascii")
+    parent = out.parent if str(out.parent) else Path(".")
+    _check_plan_output(result.input_path, out, force)
+    fd = -1
+    tmp_name: str | None = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=out.name + ".", suffix=".tmp", dir=str(parent)
+        )
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        # Re-check just before the atomic rename. This refuses a symlink or
+        # another file that appeared while the plan was being built.
+        _check_plan_output(result.input_path, out, force)
+        if force:
+            os.replace(tmp_name, out)
+            tmp_name = None
+        else:
+            try:
+                os.link(tmp_name, out)
+            except FileExistsError:
+                raise PcmodError("OUTPUT_EXISTS", f"output already exists: {out}") from None
+            except OSError as exc:
+                if os.path.lexists(out):
+                    raise PcmodError("OUTPUT_EXISTS", f"output already exists: {out}") from None
+                raise PcmodError("IO_ERROR", f"cannot write output: {exc}") from exc
+            else:
+                os.unlink(tmp_name)
+                tmp_name = None
+    except PcmodError:
+        raise
+    except OSError as exc:
+        raise PcmodError("IO_ERROR", f"cannot write output: {exc}") from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
+    result = build_plan(args.path, layout=args.layout)
+    if args.out:
+        _write_plan_output(result, Path(args.out), bool(args.force))
+    if args.json:
+        _emit_json(result.data)
+    else:
+        _emit_text(format_plan_text(result))
+    return int(result.exit_code)
+
+
 # ---------------------------------------------------------------------------
 # Parser and entry point
 
@@ -515,6 +612,22 @@ def _build_parser() -> _Parser:
     p_report.add_argument("path")
     p_report.add_argument("--json", action="store_true", help="emit JSON")
     p_report.set_defaults(func=_cmd_report)
+
+    p_plan = sub.add_parser(
+        "plan",
+        help="host-only preflight plan for a mod folder, library or .pcm package",
+    )
+    p_plan.add_argument("path")
+    p_plan.add_argument("--json", action="store_true", help="emit JSON")
+    p_plan.add_argument("--out", default=None, help="write canonical JSON to this file")
+    p_plan.add_argument("--force", action="store_true", help="overwrite --out")
+    p_plan.add_argument(
+        "--layout",
+        choices=("auto", "mod", "library"),
+        default="auto",
+        help="directory layout (default: auto; library needs --layout or root markers)",
+    )
+    p_plan.set_defaults(func=_cmd_plan)
 
     return parser
 

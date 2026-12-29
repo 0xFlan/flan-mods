@@ -3,47 +3,36 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#071522" />
+    <meta name="theme-color" content="#0b1220" />
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
-    <title>PS5 14.42 Full Jailbreak — El Nino engine</title>
+    <title>El Nino 14.42 Full Jailbreak — interim baseline</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <main class="page">
       <header class="intro">
         <div class="brand-row">
-          <img class="project-logo" src="project-logo.png" alt="ElNino" />
           <div class="brand-copy">
-            <h1>ElNino</h1>
-            <p class="creators">PS5 14.42 full-jailbreak wrapper &middot; chain by <strong>BreadJS</strong>, <strong>Ascend</strong> &amp; <strong>GK1899</strong></p>
+            <h1>El Nino 14.42</h1>
+            <p class="creators">Full Jailbreak &mdash; <strong>interim baseline</strong></p>
+            <p class="credit-byline">El Nino chain by <strong>BreadJS</strong>, <strong>Ascend</strong> &amp; <strong>GK1899</strong> (GPL-3.0) &middot; autoloader by eymenhuda &middot; Payload Manager by itsPLK &middot; elfldr by ps5-payload-dev</p>
             <p class="fw-detect" id="fw-detect" aria-live="polite" hidden>Detecting firmware…</p>
           </div>
         </div>
-        <div class="credits-area">
-          <div class="credits" aria-label="Credits">
-            <p><strong>SSN (Jaden Miller)</strong> — Gave us userland R/W</p>
-            <p><strong>TFujiwara</strong> — Gave NaN subscription for GLM 5.3</p>
-            <p><strong>discodrew</strong> — For using Claude subscription</p>
-          </div>
-          <aside class="community-thanks" aria-label="Community thanks">
-            <strong>UnknownLabs community</strong>
-            <span>Thanks for the ride and the fun calls.</span>
-          </aside>
-        </div>
       </header>
 
-      <section class="console" aria-label="Jailbreak logs">
+      <section class="console" aria-label="El Nino jailbreak logs">
         <div class="console-header">
           <div class="console-heading">
             <span class="console-icon" aria-hidden="true">&gt;_</span>
-            <h2>Logs</h2>
+            <h2>El Nino baseline terminal</h2>
           </div>
           <span class="console-status"><span class="status-dot" id="status-dot"></span><span id="status-text">Ready</span></span>
         </div>
         <div class="log-output" id="log-output" role="log" aria-live="polite" aria-relevant="additions">
           <pre id="console"></pre>
         </div>
-        <div class="console-footer"><span>CONSOLE OUTPUT</span><span id="log-count">native bootstrap</span></div>
+        <div class="console-footer"><span>EL NINO 14.42 // INTERIM BASELINE</span><span id="log-count">major milestones</span></div>
       </section>
 
       <p id="rs-result" class="rs-result" role="status" aria-live="polite" hidden></p>
@@ -55,11 +44,12 @@
       </p>
     </main>
 
-    <!-- Local wrapper only: load the handoff helpers, then the modular src/ chain entry.
-         No remote scripts are loaded. Script URLs must stay exact: WebKit AppCache
-         keys include query strings, so never add cache-busting parameters here.
-         src/main.js loads core.js and the chain, gates on the exact PlayStation
-         5/14.42 token, then runs fontranges_main(). -->
+    <!-- Local interim baseline wrapper only: load the handoff helpers, then the
+         modular src/ chain entry. No remote scripts are loaded. Script URLs must
+         stay exact: WebKit AppCache keys include query strings, so never add
+         cache-busting parameters here. src/main.js loads core.js and the chain,
+         gates on the exact PlayStation 5/14.42 token, then runs
+         fontranges_main(). -->
     <script>
       (function () {
         function showLoadError(src) {

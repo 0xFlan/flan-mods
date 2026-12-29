@@ -470,3 +470,43 @@ TEST(theRelationshipChangesInTheGamesWay) {
     CHECK_EQUAL(Tier::args[0].i, 3);
     CHECK_EQUAL(data.bond[0x191], 1);
 }
+
+TEST(theRelationshipStaysAsKept) {
+    begin();
+    test::openMenu();
+    CHECK(test::choose("Fitness and relationship"));
+    CHECK(test::choose("Keep relationship"));
+    test::press(test::openCombo);
+    CHECK(test::game.saved.find("fitness_keeps_bond=1") != std::string::npos);
+    test::frames(35);
+    set(data.bond + 0x17c, 20);
+    test::frames(35);
+    CHECK_EQUAL(fitness::relationship(), 70);
+
+    test::openMenu();
+    CHECK(test::choose("Fitness and relationship"));
+    CHECK(test::select("Relationship"));
+    test::press(buttons::padRight);
+    test::press(buttons::cross);
+    CHECK_EQUAL(fitness::relationship(), 75);
+    test::press(test::openCombo);
+    set(data.bond + 0x17c, 25);
+    test::frames(35);
+    CHECK_EQUAL(fitness::relationship(), 75);
+
+    test::openMenu();
+    CHECK(test::choose("Fitness and relationship"));
+    CHECK(test::choose("Keep relationship"));
+    test::press(test::openCombo);
+    set(data.bond + 0x17c, 25);
+    test::frames(35);
+    CHECK_EQUAL(fitness::relationship(), 25);
+}
+
+TEST(theRelationshipIsKeptFromTheStart) {
+    begin("fitness_keeps_bond=1\n");
+    test::frames(35);
+    set(data.bond + 0x17c, 10);
+    test::frames(35);
+    CHECK_EQUAL(fitness::relationship(), 70);
+}

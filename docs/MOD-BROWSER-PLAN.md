@@ -1,21 +1,28 @@
 # Mod browser and universal mod menu plan
 
-Status: **console browser, loader catalog and mailbox built and host-tested**.
-The full-screen browser exists in both the host mock and the console core
-(`host/rs/rs_browser.*`, rendered in `vendor/olbase/base/core/src/render.cpp`).
-The loader reads local catalog JSON files, builds one bounded
-`RsCatalogBlock`, and writes stage requests to `/data/rs/mailbox/<id>.stage`.
-`tools/modbrowser/` validates a catalog, downloads listed mods over
-allowlisted HTTPS with bounded redirects, checks exact size and SHA-256,
-installs every kind atomically into a local staging folder, consumes mailbox
-markers, and browses remote sources. `catalog/mods.json` lists six real
-first-party mods; all six were downloaded from their real release URLs and
-passed size+hash checks on 2026-12-28. No mod is marked unsupported.
+Status: **console browser, loader catalog, mailbox and background host FTP
+worker built; browser/catalog/mailbox and Fight Club VI + Real Vehicles Pack
+installs tested on the console**. The full-screen browser exists in both the host mock and the
+console core (`host/rs/rs_browser.*`, rendered in
+`vendor/olbase/base/core/src/render.cpp`). The loader reads local catalog JSON
+files, builds one bounded `RsCatalogBlock`, and writes stage requests to
+`/data/rs/mailbox/<id>.stage`. `tools/modbrowser/` validates a catalog,
+downloads listed mods over allowlisted HTTPS with bounded redirects, checks
+exact size and SHA-256, installs every kind atomically into a local staging
+folder, consumes mailbox markers, runs the host FTP worker (`watch`), and
+browses remote sources. `catalog/mods.json` lists six real first-party mods;
+all six were downloaded from their real release URLs and passed size+hash
+checks on 2026-12-28. No mod is marked unsupported.
 
-The console is unreachable, so the console browser, catalog loader and
-mailbox are **not tested on a console yet**. The console has no network code
-by design. The existing offline loader path (`/data/rs/mods/*.json`,
-`rs::loadMods`) is unchanged.
+The console menu opened in GTA VI story mode, listed the catalog, and staged
+Fight Club VI and Real Vehicles Pack. The host `watch` worker installed both
+over FTP: Fight Club VI has its stamp and 399 files under `/data/GTAVI-MODS`;
+Real Vehicles Pack has its stamp and all three files under
+`/data/GTAVI-MODS/Real Vehicles Pack` with exact catalog sizes; both markers
+were removed. The updated loader/core live-state refresh was built and
+uploaded to Payload Manager, but it has not yet been observed in a relaunched
+menu on the console. The console has no network code by design. The existing
+offline loader path (`/data/rs/mods/*.json`, `rs::loadMods`) is unchanged.
 
 ## What exists now
 
@@ -34,10 +41,16 @@ by design. The existing offline loader path (`/data/rs/mods/*.json`,
 - `menu/rs_menu_mock.py`: host mock reference browser (same layout and
   controls, 960x540 preview).
 - `tools/modbrowser/rs-modbrowser`: host-only CLI (`validate`, `list`,
-  `install`, `mailbox`) with strict catalog checks, HTTPS-only allowlisted
-  downloads, allowlisted HTTPS redirects (max 5, no downgrade), bounded
-  size/time, exact size and SHA-256, offline format validation and atomic
-  install.
+  `install`, `mailbox`, `watch`) with strict catalog checks, HTTPS-only
+  allowlisted downloads, allowlisted HTTPS redirects (max 5, no downgrade),
+  bounded size/time, exact size and SHA-256, offline format validation and
+  atomic install.
+- `tools/modbrowser/console.py`: host FTP mailbox worker (`watch`). It polls
+  `/data/rs/mailbox/*.stage`, downloads/verifies the mod, uploads the real
+  install files to the console, writes and reads back
+  `/data/rs/staged/<id>.installed`, and removes the marker only after
+  success. It keeps running when the menu is closed and retries failures;
+  a lock file stops two workers from using the same target folder.
 - `tools/modbrowser/rs-modbrowser-remote`: HTTPS-only discovery across Nexus
   Mods, GitHub mod topics and strict catalog feeds; see
   `docs/REMOTE-MOD-SOURCES.md`.
@@ -61,12 +74,17 @@ accepted catalog, refuses staging in safe mode, and writes
 `/data/rs/mailbox/<id>.stage` atomically. The core does no file or network
 I/O.
 
-State detection in the loader: a `decl` entry is UPDATE when its version
-differs from `/data/rs/mods/<id>.json`; `pcm` checks
-`/data/rs/staged/<id>.pcm`; `rsmod` checks `/data/rs/staged/<id>.rsmod`;
-`vimod` checks `/data/rs/staged/<id>/<id>.zip`; `vehicle_pack` checks for
-regular files under `/data/rs/staged/<id>`; a mailbox marker marks a
-matching entry QUEUED.
+State detection in the loader: a matching installed stamp
+`/data/rs/staged/<id>.installed` marks `vimod` and `vehicle_pack` installed;
+a different catalog version gives UPDATE. `decl` also checks the version in
+`/data/rs/mods/<id>.json`; `pcm` checks `/data/rs/staged/<id>.pcm`; `rsmod`
+checks `/data/rs/staged/<id>.rsmod`. A mailbox marker marks a matching entry
+QUEUED. On staging, the loader sets the mapped catalog entry to QUEUED before
+it acknowledges the core. About once per second the loader refreshes all
+block states, so a finished host install changes the entry from QUEUED to
+INSTALLED (or UPDATE). The core copies block states into the browser each
+frame. Filter changes keep the queued message and do not send another stage
+request.
 
 ## Runtime backends
 
@@ -77,8 +95,8 @@ Every catalog entry names a `runtime` and optional `requires`:
 | `decl` | `rs-loader` | `<id>.json` | `/data/rs/mods/<id>.json` (existing loader) |
 | `pcm` | `rs-loader` | `<id>.pcm` | Converted ASI/DLL; console linker work remains |
 | `rsmod` | `rs-loader` | `<id>.rsmod` | Offline validated; console Luau runtime remains |
-| `vimod` | `vimodloader` | `<id>/<id>.zip` | VIModLoader mods page or `/data/GTAVI-MODS` layout |
-| `vehicle_pack` | `vimodloader` | `<id>/Real Vehicles Pack/...` | Raw folder in `/data/GTAVI-MODS`; VIModLoader converts models on the console |
+| `vimod` | `vimodloader` | `<id>/<id>.zip` locally; selected files under `/data/GTAVI-MODS` on console | Kerosene strips `mods/`; Homestead copies `homestead.dll` + `Homestead/`; SuperGTA uses `SuperGTA/mods/` + `SuperGTA/packages/`; VI Emotes uses `VI-Emotes/plugins/` + `VI-Emotes/scripts/`; Fight Club picks the nested VODKA zip and copies `fight_club.dll` + `FightClub/`; generic fallback included |
+| `vehicle_pack` | `vimodloader` | `<id>/Real Vehicles Pack/...` locally; raw files under `/data/GTAVI-MODS/<catalog name>` on console | VIModLoader converts models on the console |
 
 VIModLoader beta 0.34 is the PC-mod backend. It is GPL-3.0, pinned at commit
 `fbcca2b8a3139480bf55bd9958407a8651ca60a1` with ELF SHA-256
@@ -184,22 +202,26 @@ Stage 1, host, works now:
    for `vimod`, size+hash for `vehicle_pack`. No mod code runs.
 4. Atomic local install: flat `<id>.<ext>` for single files;
    `<id>/<id>.zip` for `vimod`; `<id>/<relative>` for `vehicle_pack`.
-5. Console flow: copy catalog JSON to `/data/rs/catalog/`, open
-   **Flan Mod Menu → Mods → Browse mods**, stage an entry. The loader writes
-   `/data/rs/mailbox/<id>.stage`. On the host, run
-   `rs-modbrowser mailbox <catalog> --mailbox <dir> --target <dir>` to
-   download, verify and stage every marker, then transfer the staged result
-   to the console. Declarative JSON still uses `/data/rs/mods/`; PC mods and
-   vehicle packs use VIModLoader's `/data/GTAVI-MODS` layout (see
-   `docs/ALL-MODS-SUPPORT.md`).
+5. Console flow: copy catalog JSON to `/data/rs/catalog/`, start the host
+   worker `rs-modbrowser watch catalog/mods.json --host <console-ip>
+   --target <dir>`, then open **Flan Mod Menu → Mods → Browse mods** and stage
+   an entry. The loader writes `/data/rs/mailbox/<id>.stage`. The worker can
+   keep running while the menu is closed; it downloads, verifies, uploads the
+   install files (`decl` to `/data/rs/mods/`, `pcm`/`rsmod` to
+   `/data/rs/staged/`, `vimod`/`vehicle_pack` to `/data/GTAVI-MODS/`), writes
+   `/data/rs/staged/<id>.installed`, and removes the marker only after the
+   stamp readback matches. Failures stay in the mailbox and are retried. The
+   loader refreshes catalog states so the open menu shows `INSTALLED`.
+   `rs-modbrowser mailbox` remains the offline, host-only variant.
 
-Stage 2, console runtime gate (browser/catalog/mailbox built, console test
-pending):
+Stage 2, console runtime gate (browser/catalog/mailbox and install path
+tested on the console; live refresh payload awaits a relaunch):
 
-- The console menu browser, loader catalog block and mailbox are implemented
-  and host-tested.
+- The console menu browser, loader catalog block, mailbox and background FTP
+  worker are implemented and tested on the host.
 - For `vimod`/`vehicle_pack`, the backend is VIModLoader beta 0.34. For
   `pcm`/`rsmod`, link our runtime core/shim and Luau VM into the loader later.
+  SuperGTA and VI Emotes still need VISE installed separately.
 
 Stage 3, console-side downloader (separate gate):
 
@@ -211,7 +233,9 @@ Stage 3, console-side downloader (separate gate):
 
 ## Next implementation step
 
-Run the console safety gate for one small `vimod` and Real Vehicles Pack as
-recorded in `docs/ALL-MODS-SUPPORT.md`, including a check that the browser
-lists catalog entries, stages a marker, and the loader logs the reply. Do not
-add console networking until that gate passes.
+Relaunch the updated `FlanModMenu` payload after closing GTA VI, confirm the
+open browser changes `QUEUED` to `INSTALLED` without a filter reset, and
+test one small `vimod` through VIModLoader with backups in place. Finish the
+Real Vehicles Pack install check and keep VISE setup as a separate step for
+SuperGTA and VI Emotes. Do not add console networking; the host `watch`
+worker owns all downloads.

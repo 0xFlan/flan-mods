@@ -1,0 +1,625 @@
+{
+  "schema": "rs-gate-registry/1",
+  "registry_id": "14.42-r231233",
+  "source": "docs/flan-swarm-2026-12-28/wave9/01-flans-jailbreak-v1-master-spec.md section 3 (gate registry)",
+  "gates": {
+    "C0.1": {
+      "lane": "entry-bridge",
+      "prerequisites": [],
+      "scope": {},
+      "hash_keys": [
+        "bundle",
+        "manifest"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "G1": {
+      "lane": "entry-bridge",
+      "prerequisites": [
+        "C0.1"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle",
+        "elf"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "B2a": {
+      "lane": "entry-bridge",
+      "prerequisites": [
+        "C0.1"
+      ],
+      "scope": {
+        "arw": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "B2b": {
+      "lane": "entry-bridge",
+      "prerequisites": [
+        "C0.1"
+      ],
+      "scope": {
+        "arw": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "B2c": {
+      "lane": "entry-bridge",
+      "prerequisites": [
+        "C0.1",
+        "B2a"
+      ],
+      "scope": {
+        "arw": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "B2d": {
+      "lane": "entry-bridge",
+      "prerequisites": [
+        "C0.1",
+        "B2a"
+      ],
+      "scope": {
+        "arw": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "B2e": {
+      "lane": "entry-bridge",
+      "prerequisites": [
+        "C0.1",
+        "B2a"
+      ],
+      "scope": {
+        "arw": true,
+        "r3": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "G2b": {
+      "lane": "entry-bridge",
+      "prerequisites": [
+        "B2e"
+      ],
+      "scope": {
+        "arw": true,
+        "r3": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "G2": {
+      "lane": "entry-bridge",
+      "prerequisites": [
+        "B2e"
+      ],
+      "scope": {
+        "arw": true,
+        "r3": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "T3": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "G2"
+      ],
+      "scope": {
+        "gpu": true
+      },
+      "hash_keys": [
+        "elf"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": [
+        "gc_abi_id",
+        "marker_a_hex",
+        "marker_b_hex",
+        "guard_hex",
+        "packet_count",
+        "leaf_snapshot"
+      ]
+    },
+    "K1a": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "T3"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "K2": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "K1a"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "K1b": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "K2"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "PK3": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "K1b"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": [
+        "stub_sha256",
+        "nonce_hex"
+      ]
+    },
+    "K3": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "PK3"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "K4": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "K3"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "K4b": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "K4"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "K5": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "K4b",
+        "G2b"
+      ],
+      "scope": {
+        "kernel": true,
+        "loader": true
+      },
+      "hash_keys": [
+        "bundle",
+        "page",
+        "elf"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": [
+        "manifest_id",
+        "payload_sha256",
+        "loader_sha256"
+      ]
+    },
+    "C-K1a": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "T3"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "C-K2": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "C-K1a"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "C-K1b": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "C-K2"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "C-PK3": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "C-K1b"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": [
+        "stub_sha256",
+        "nonce_hex"
+      ]
+    },
+    "C-K3": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "C-PK3"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "C-K4": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "C-K3"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "C-K4b": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "C-K4"
+      ],
+      "scope": {
+        "kernel": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": []
+    },
+    "K5-lab": {
+      "lane": "kernel-loader",
+      "prerequisites": [
+        "C-K4b"
+      ],
+      "scope": {
+        "kernel": true,
+        "loader": true
+      },
+      "hash_keys": [
+        "bundle",
+        "page",
+        "elf"
+      ],
+      "requires_offsets": true,
+      "stage_extras_required": [
+        "manifest_id",
+        "payload_sha256",
+        "loader_sha256"
+      ]
+    },
+    "F0": {
+      "lane": "delivery",
+      "prerequisites": [],
+      "scope": {},
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "F1": {
+      "lane": "delivery",
+      "prerequisites": [
+        "F0"
+      ],
+      "scope": {},
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "F2": {
+      "lane": "delivery",
+      "prerequisites": [
+        "F1"
+      ],
+      "scope": {},
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "F3": {
+      "lane": "delivery",
+      "prerequisites": [
+        "F2"
+      ],
+      "scope": {},
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "F4": {
+      "lane": "delivery",
+      "prerequisites": [
+        "F3"
+      ],
+      "scope": {},
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "F5": {
+      "lane": "delivery",
+      "prerequisites": [
+        "F4"
+      ],
+      "scope": {},
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "F6": {
+      "lane": "delivery",
+      "prerequisites": [
+        "F5"
+      ],
+      "scope": {},
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "F7": {
+      "lane": "delivery",
+      "prerequisites": [
+        "F5"
+      ],
+      "scope": {},
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "RM-0": {
+      "lane": "restmode",
+      "prerequisites": [
+        "D1"
+      ],
+      "scope": {
+        "restmode": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "RM-1": {
+      "lane": "restmode",
+      "prerequisites": [
+        "RM-0"
+      ],
+      "scope": {
+        "restmode": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "RM-2": {
+      "lane": "restmode",
+      "prerequisites": [
+        "RM-1"
+      ],
+      "scope": {
+        "restmode": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "D1": {
+      "lane": "delivery",
+      "prerequisites": [
+        "F1"
+      ],
+      "scope": {},
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "D2": {
+      "lane": "delivery",
+      "prerequisites": [
+        "D1"
+      ],
+      "scope": {},
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "D3": {
+      "lane": "delivery",
+      "prerequisites": [
+        "RM-2"
+      ],
+      "scope": {
+        "restmode": true
+      },
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "D4": {
+      "lane": "delivery",
+      "prerequisites": [
+        "F7"
+      ],
+      "scope": {},
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "D5": {
+      "lane": "delivery",
+      "prerequisites": [
+        "K5"
+      ],
+      "scope": {},
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "D6": {
+      "lane": "delivery",
+      "prerequisites": [
+        "D5"
+      ],
+      "scope": {},
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    },
+    "D7": {
+      "lane": "delivery",
+      "prerequisites": [
+        "D6"
+      ],
+      "scope": {},
+      "hash_keys": [
+        "bundle"
+      ],
+      "requires_offsets": false,
+      "stage_extras_required": []
+    }
+  }
+}

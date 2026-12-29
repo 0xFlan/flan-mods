@@ -358,6 +358,9 @@ TEST(knowsTheKindOfEveryNamedExplosion) {
         }
     }
     CHECK_EQUAL(static_cast<int32_t>(chosenExplosion(names.size() - 1)), 62);
+    CHECK_EQUAL(explosionChoiceCount(), static_cast<int32_t>(names.size()));
+    CHECK_EQUAL(chosenExplosion(0), ExplosionKind::Grenade);
+    CHECK_EQUAL(chosenExplosion(999), ExplosionKind::Grenade);
 }
 
 TEST(anEffectGoesOnUntilItIsNotWanted) {

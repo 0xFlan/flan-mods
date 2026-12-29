@@ -32,7 +32,9 @@
 #include "ol_loader/verify.hpp"
 #include "ol_loader/wait.hpp"
 #include "ol_version.hpp"
+#include "rs/rs_catalog_loader.hpp"
 #include "rs/rs_mailbox.hpp"
+#include "rs_catalog_block.h"
 
 extern "C" {
 int32_t sceKernelGetCpuTemperature(int32_t *degrees);
@@ -157,14 +159,18 @@ class StallWatcher {
 /* Does the file work for the core, which leaves its log and settings in the shared block. */
 class CoreMailbox {
   public:
-    CoreMailbox(const Process &process, uint64_t shared, std::vector<std::string> catalogIds, bool safeMode)
-        : process_(process), shared_(shared), catalogIds_(std::move(catalogIds)), safeMode_(safeMode) {}
+    CoreMailbox(const Process &process, const LoadedMenu &menu, bool safeMode)
+        : process_(process), shared_(menu.shared), catalog_(menu.catalog), catalogBlock_(menu.catalogBlock),
+          catalogIds_(menu.catalogIds), safeMode_(safeMode) {}
 
     /* Returns whether a teleport has started. */
     bool poll() {
         const bool hasStarted = copyLog();
         copySettings();
         handleBrowserRequest();
+        if (catalog_ != 0 && statePolls_++ % pollsBetweenStates == 0) {
+            refreshCatalogStates();
+        }
         if (canTell_ && polls_++ % pollsBetweenReadings == 0) {
             tellReadings();
         }
@@ -173,6 +179,27 @@ class CoreMailbox {
 
   private:
     static constexpr uint32_t pollsBetweenReadings = 40;
+    static constexpr uint32_t pollsBetweenStates = 20; /* about one second */
+
+    /* The host worker installs a mod and removes its marker; tell the menu. */
+    void refreshCatalogStates() {
+        std::vector<rs::CatalogStateChange> changes;
+        if (rs::checkQueuedCatalogUpdates(catalogBlock_.data(), catalogBlock_.size(), "/data/rs/staged",
+                                         kModsDir, kMailboxDir, changes) == 0) {
+            return;
+        }
+        for (const rs::CatalogStateChange &change : changes) {
+            const uint64_t offset = RS_CATALOG_RECORDS_OFF +
+                                    static_cast<uint64_t>(change.index) * RS_CATALOG_ENTRY_SIZE + 44u;
+            if (!process_.write(catalog_ + offset, bytesOf(change.state))) {
+                log("catalog: could not update entry ", change.index, " state");
+                continue;
+            }
+            if (rs::setCatalogEntryState(catalogBlock_, change.index, change.state)) {
+                log("catalog: entry ", change.index, " state ", change.state);
+            }
+        }
+    }
 
     /* One stage request from the core browser; answered through the shared block. */
     void handleBrowserRequest() {
@@ -202,6 +229,15 @@ class CoreMailbox {
                                                                           : SharedBlock::browserStatusIo;
                 if (status != SharedBlock::browserStatusOk) {
                     log("mailbox: could not queue ", modId, ": ", error);
+                } else {
+                    uint32_t index = 0;
+                    if (rs::setCatalogEntryStateById(catalogBlock_, modId, RS_CATALOG_STATE_QUEUED, index)) {
+                        const uint64_t offset = RS_CATALOG_RECORDS_OFF +
+                                                static_cast<uint64_t>(index) * RS_CATALOG_ENTRY_SIZE + 44u;
+                        if (!process_.write(catalog_ + offset, bytesOf(static_cast<uint32_t>(RS_CATALOG_STATE_QUEUED)))) {
+                            log("catalog: could not mark ", modId, " queued");
+                        }
+                    }
                 }
             }
         }
@@ -286,6 +322,9 @@ class CoreMailbox {
 
     Process process_;
     uint64_t shared_;
+    uint64_t catalog_ = 0;
+    std::vector<uint8_t> catalogBlock_;
+    uint32_t statePolls_ = 0;
     std::vector<std::string> catalogIds_;
     bool safeMode_ = false;
     uint32_t logSeen_ = 0;
@@ -666,7 +705,7 @@ int main() {
     stage("loaded");
     rs::markSessionReady(kStateDir, token);
 
-    CoreMailbox mailbox(game->process, menu.shared, menu.catalogIds, safeMode);
+    CoreMailbox mailbox(game->process, menu, safeMode);
     StallWatcher watcher(*game);
     TeleportWatcher teleports(*game, menu.shared);
     constexpr useconds_t betweenPolls = 50'000;

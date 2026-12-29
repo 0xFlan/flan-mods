@@ -700,7 +700,7 @@ function fr_prepare() {
 
 async function fontranges_main() {
   if (!check_environment()) return userland_done;
-  logger.info('fontRanges native entry: read-only bootstrap');
+  logger.debug('fontRanges native entry: read-only bootstrap');
   fr_prepare();
   read_memory = fr_read_memory;
   fail_after(120000);

@@ -666,7 +666,7 @@ describe("static page checks", () => {
   });
 
   test("index loads local helpers before main and has one result row", () => {
-    expect(index).toContain("<title>PS5 14.42 Full Jailbreak — El Nino engine</title>");
+    expect(index).toContain("<title>El Nino 14.42 Full Jailbreak — interim baseline</title>");
     expect(index).toContain('id="rs-result"');
     expect(index).toContain('class="rs-result"');
     const helperPos = index.indexOf("load('src/rs_handoff.js'");
@@ -679,6 +679,47 @@ describe("static page checks", () => {
     expect(index).toContain("Ascend");
     expect(index).toContain("GK1899");
     expect(styles).toContain(".rs-result[hidden]");
+  });
+
+  test("interim El Nino baseline identity, credits, and generic terminal styling", () => {
+    expect(index).toContain("El Nino 14.42");
+    expect(index).toContain("interim baseline");
+    expect(index).toContain("Full Jailbreak");
+    expect(index).toContain("BreadJS");
+    expect(index).toContain("Ascend");
+    expect(index).toContain("GK1899");
+    expect(index).toContain("GPL-3.0");
+    expect(index).toContain("eymenhuda");
+    expect(index).toContain("itsPLK");
+    expect(index).toContain("ps5-payload-dev");
+    expect(index).not.toContain("Flanito");
+    expect(index).not.toContain("flan-art");
+    expect(index).not.toContain("0xFlan");
+    expect(index).not.toContain("github.com/0xFlan");
+    expect(index).not.toContain("hybrid jailbreak");
+    expect(index).not.toContain("project-logo.png");
+    expect(styles).not.toContain("Flanito");
+    expect(styles).not.toContain(".flan-art");
+    expect(styles).not.toContain("--grey: #4b5058");
+    expect(styles).toContain("--background: #0b1220");
+    expect(styles).toContain("#console .log-credit");
+    expect(styles).toContain("#console .log-borrowed");
+    expect(styles).toContain("#console .log-step");
+    expect(styles).toContain("#console .log-info");
+    expect(styles).toContain("#console .log-err");
+    expect(main).not.toContain("Flanito");
+    expect(main).not.toContain("flan-art");
+  });
+
+  test("completion copy opens Payload Manager and explains the offline cold-boot tile", () => {
+    expect(main).toContain("opening Payload Manager (autoload.elf)");
+    expect(main).toContain("Jailbreak complete — opening Payload Manager.");
+    expect(main).toContain("The El Nino 14.42 interim baseline is handing off to the local autoloader");
+    expect(main).toContain("After a restart, tap the ELNA00001 offline cold-boot tile to run this baseline again.");
+    expect(main.indexOf("Next restart: tap the ELNA00001 offline cold-boot tile")).toBeGreaterThan(-1);
+    expect(main).not.toContain("Flanito");
+    expect(main).not.toContain("ElNino rode");
+    expect(main).toContain("RSHandoff.completeHandoff");
   });
 
   test("main uses exact gate and handoff module without the old remote block", () => {
@@ -792,6 +833,109 @@ describe("static page checks", () => {
     const match = index.match(/<script>([\s\S]*?)<\/script>/);
     expect(match).toBeTruthy();
     expect(() => new Function(match[1])).not.toThrow();
+  });
+});
+
+describe("El Nino interim baseline credit header and milestone logs", () => {
+  const coreSource = fs.readFileSync(CORE_PATH, "utf8");
+
+  function makeLogDoc() {
+    const nodes = [];
+    const consoleEl = {
+      append(...args) {
+        for (const arg of args) nodes.push({ className: "", textContent: String(arg) });
+      },
+      appendChild(node) {
+        nodes.push({ className: node.className, textContent: node.textContent });
+      },
+      scrollTop: 0,
+      scrollHeight: 0,
+    };
+    const banners = {
+      "restart-banner": { hidden: true },
+      "success-banner": { hidden: true, innerHTML: "" },
+    };
+    const doc = {
+      getElementById(id) {
+        if (id === "console") return consoleEl;
+        return banners[id] || null;
+      },
+      createElement() {
+        return { className: "", textContent: "" };
+      },
+    };
+    return { doc, nodes, consoleEl, banners };
+  }
+
+  function loadBaselineCore(doc) {
+    const fakeDoc = doc || { getElementById() { return null; } };
+    const fn = new Function(
+      "navigator",
+      "document",
+      `${coreSource}\nreturn { version, logger, screen_step, SCREEN_STEPS, SCREEN_LABELS, getFwVersion: () => FW_VERSION };`,
+    );
+    return fn({ userAgent: "Mozilla/5.0 (PlayStation 5/14.42)" }, fakeDoc);
+  }
+
+  test("logger.init always writes El Nino interim baseline credit lines first", () => {
+    const { doc, nodes } = makeLogDoc();
+    const { version, logger } = loadBaselineCore(doc);
+    logger.init();
+    version.init();
+    logger.info("Detected PS5 firmware 14.42 — supported.");
+
+    expect(nodes.length).toBeGreaterThanOrEqual(3);
+    const first = nodes[0];
+    const second = nodes[1];
+    expect(first.className).toBe("log-credit");
+    expect(first.textContent).toBe("El Nino 14.42 Full Jailbreak — interim baseline — El Nino chain by BreadJS, Ascend & GK1899 (GPL-3.0)\n");
+    expect(second.className).toBe("log-borrowed");
+    for (const credit of ["Components:", "autoloader by eymenhuda", "Payload Manager by itsPLK", "elfldr by ps5-payload-dev"]) {
+      expect(second.textContent).toContain(credit);
+    }
+    expect(nodes[2].className).toBe("log-info");
+    expect(nodes[2].textContent).toContain("Detected PS5 firmware 14.42");
+    // Routine detail stays out of the terminal.
+    expect(nodes.some((node) => node.textContent.includes("Agent:"))).toBe(false);
+    expect(nodes.some((node) => node.textContent.includes("Flanito"))).toBe(false);
+
+    logger.init();
+    expect(nodes.filter((node) => node.textContent.includes("El Nino 14.42 Full Jailbreak")).length).toBe(1);
+  });
+
+  test("screen_step shows simple curated milestones once", () => {
+    const { doc, nodes } = makeLogDoc();
+    const { logger, screen_step, SCREEN_LABELS } = loadBaselineCore(doc);
+    expect(SCREEN_LABELS.length).toBe(22);
+    logger.init();
+    screen_step("LOAD_ENTER", "");
+    screen_step("LOAD_ENTER", "");
+    screen_step("STRING_SCAN", "ok");
+    screen_step("UNKNOWN_INTERNAL_EVENT", "ignored");
+    screen_step("RESOLVE", "ok");
+
+    const stepNodes = nodes.slice(2);
+    expect(stepNodes.length).toBe(3);
+    for (const node of stepNodes) expect(node.className).toBe("log-step");
+    expect(stepNodes[0].textContent).toBe("✓ WebKit: bootstrap\n");
+    expect(stepNodes[1].textContent).toBe("✓ WebKit: heap groom\n");
+    expect(stepNodes[2].textContent).toBe("✓ WebKit: R/W primitive ready\n");
+    for (const node of stepNodes) {
+      expect(node.textContent).not.toContain("[/");
+      expect(node.textContent).not.toContain("....");
+    }
+  });
+
+  test("milestone failures stay red and trigger the restart banner", () => {
+    const { doc, nodes, banners } = makeLogDoc();
+    const { logger, screen_step } = loadBaselineCore(doc);
+    logger.init();
+    screen_step("ABORT", "boom");
+    const last = nodes[nodes.length - 1];
+    expect(last.className).toBe("log-err");
+    expect(last.textContent).toContain("✗");
+    expect(last.textContent).toContain("boom");
+    expect(banners["restart-banner"].hidden).toBe(false);
   });
 });
 

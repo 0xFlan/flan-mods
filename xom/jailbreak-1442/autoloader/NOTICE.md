@@ -11,8 +11,10 @@ stays separate from the MIT host tools and the MIT-plus-credit Galberik tree.
 - Pinned commit: `fed5eaa54d8d05d6d1c15aa203e8e21173b6a219`
 - Author: eymenhuda; based on `itsPLK/ps5-webkit-autoloader`.
 - License: GNU General Public License, version 3.0 (`LICENSE` in this tree).
-- Modifications: this fork builds the cached frontend from our wrapper tree
-  (`../el_nino`) instead of the upstream cached ElNino copy, tightens the
+- Modifications: this fork builds the cached El Nino 14.42 interim baseline
+  frontend (generic dark terminal, El Nino credit-header lines, major
+  milestone logs) from our wrapper tree (`../el_nino`) instead of the upstream
+  cached ElNino copy, tightens the
   installer/pointer/HTTP gates to exact PS5 14.42 and enforces the gate
   server-side on action, cache, and app routes, binds the HTTP server to IPv4
   loopback `127.0.0.1`, serializes `/install` with HTTP 409 on concurrent

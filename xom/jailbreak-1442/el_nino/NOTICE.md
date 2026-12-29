@@ -17,9 +17,13 @@ credit Galberik tree.
   query strings so the cached page matches AppCache keys, adds the local
   `file:/data/rs/payloads/autoload.elf` handoff, exact 14.42 gate, early
   `?pmurl=` validation, and HTTP probe fallback navigation, adds one result
-  row, and removes browser network telemetry. It also adds a wrapper notice to
-  the vendored upstream `README.md`. See `VENDOR.md` for the exact changed
-  files and hashes. These changes are not endorsed by the upstream authors.
+  row, and removes browser network telemetry. The wrapper UI identifies this
+  build as the El Nino 14.42 Full Jailbreak interim baseline (simple dark
+  baseline terminal, El Nino credit header and component credit line first,
+  major milestone logs, and Payload Manager/offline-tile completion copy). It
+  also adds a wrapper notice to the vendored upstream `README.md`. See
+  `VENDOR.md` for the exact changed files and hashes. These changes are not
+  endorsed by the upstream authors.
 
 ## Offline autoloader asset
 

@@ -88,6 +88,50 @@ static void write_raw(const std::string &path, const std::string &text) {
     }
 }
 
+static uint32_t test_crc32(const std::string &data) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (unsigned char byte : data) {
+        crc ^= byte;
+        for (int bit = 0; bit < 8; bit++) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+    }
+    return ~crc;
+}
+
+static void put_u32(std::string &out, size_t at, uint32_t value) {
+    for (size_t i = 0; i < 4; i++) {
+        out[at + i] = static_cast<char>((value >> (8u * i)) & 0xffu);
+    }
+}
+
+static void put_u64(std::string &out, size_t at, uint64_t value) {
+    for (size_t i = 0; i < 8; i++) {
+        out[at + i] = static_cast<char>((value >> (8u * i)) & 0xffu);
+    }
+}
+
+/* Small valid rs-pcmod/1 header + manifest for catalog-state tests.  Only the
+ * fields checked by the catalog loader are filled; full packages are covered
+ * by the PCM runtime/planner tests. */
+static std::string pcm_bytes(const std::string &file_id, const std::string &manifest_id = "") {
+    const std::string packed_id = manifest_id.empty() ? file_id : manifest_id;
+    const std::string manifest =
+        "{\"format\":\"rs-pcmod/1\",\"id\":\"" + packed_id +
+        "\",\"name\":\"Test\",\"images\":[],\"files\":[]}";
+    std::string out(80, '\0');
+    std::memcpy(out.data(), "RSPCMOD1", 8);
+    put_u32(out, 8, 1);
+    put_u32(out, 12, 80);
+    put_u64(out, 16, 80 + manifest.size());
+    put_u64(out, 24, 80);
+    put_u64(out, 32, manifest.size());
+    put_u32(out, 40, test_crc32(manifest));
+    put_u32(out, 44, 0);
+    out += manifest;
+    return out;
+}
+
 static uint32_t get_u32(const std::vector<uint8_t> &bytes, size_t at) {
     return static_cast<uint32_t>(bytes[at]) | (static_cast<uint32_t>(bytes[at + 1]) << 8) |
            (static_cast<uint32_t>(bytes[at + 2]) << 16) | (static_cast<uint32_t>(bytes[at + 3]) << 24);
@@ -173,6 +217,12 @@ static void validate_block(const std::vector<uint8_t> &bytes) {
     CHECK(rs_catalog_entry(nullptr, 0) == nullptr);
 }
 
+static std::string installed_stamp_text(const std::string &id, const std::string &version,
+                                        const std::string &kind) {
+    return "schema=rs-installed/1\nid=" + id + "\nversion=" + version + "\nkind=" + kind +
+           "\nsha256=-\n";
+}
+
 static const char *kDeclJson =
     "{"
     "\"format\":\"rs-mod-decl/1\","
@@ -199,6 +249,9 @@ static void test_catalog_states(void) {
 
     write_raw(mods + "/declmod.json", kDeclJson);
     write_raw(staged + "/vimodmod/vimodmod.zip", "PK\x05\x06" + std::string(18, '\0'));
+    write_raw(staged + "/vimodmod.pcm", pcm_bytes("vimodmod"));
+    write_raw(staged + "/vimodmod.installed", installed_stamp_text("vimodmod", "4.0.0", "vimod"));
+    write_raw(staged + "/vimodraw/vimodraw.zip", "PK\x05\x06" + std::string(18, '\0'));
     write_raw(staged + "/packmod/Real Vehicles Pack/levels.o6tail.part1", "raw");
     write_raw(mailbox + "/pcmmod.stage", "action=stage\nid=pcmmod\n");
 
@@ -219,6 +272,9 @@ static void test_catalog_states(void) {
         "{\"id\":\"vimodmod\",\"name\":\"VIMod\",\"version\":\"4.0.0\",\"author\":\"Tester\","
         "\"summary\":\"vimod kind\",\"kind\":\"vimod\",\"runtime\":\"vimodloader\",\"size\":400,"
         "\"source_page\":\"https://example.com/vimod\",\"url\":\"https://example.com/v.zip\"},"
+        "{\"id\":\"vimodraw\",\"name\":\"VIMod Raw\",\"version\":\"4.0.0\",\"author\":\"Tester\","
+        "\"summary\":\"raw vimod only\",\"kind\":\"vimod\",\"size\":10,"
+        "\"url\":\"https://example.com/raw.zip\"},"
         "{\"id\":\"packmod\",\"name\":\"Pack Mod\",\"version\":\"5.0.0\",\"author\":\"Tester\","
         "\"kind\":\"vehicle_pack\",\"runtime\":\"vimodloader\","
         "\"files\":[{\"name\":\"Real Vehicles Pack/a\",\"size\":1000},"
@@ -229,9 +285,9 @@ static void test_catalog_states(void) {
 
     rs::CatalogLoad load = rs::loadCatalog(catalog, staged, mods, mailbox, false);
     CHECK_EQ(load.catalogs, 1);
-    CHECK_EQ(load.entries, 5);
+    CHECK_EQ(load.entries, 6);
     CHECK_EQ(load.skipped, 0);
-    CHECK_EQ(load.ids.size(), 5);
+    CHECK_EQ(load.ids.size(), 6);
     CHECK(!load.block.empty());
     validate_block(load.block);
     CHECK_EQ(get_u32(load.block, 16), 0u);
@@ -267,6 +323,12 @@ static void test_catalog_states(void) {
         CHECK_EQ(vimod->state, RS_CATALOG_STATE_INSTALLED);
         CHECK(str_at(load.block, vimod->runtime_off) == "vimodloader");
         CHECK(str_at(load.block, vimod->source_off) == "https://example.com/vimod");
+    }
+    const RsCatalogEntryRecord *vimod_raw = find_entry(load.block, "vimodraw");
+    CHECK(vimod_raw != nullptr);
+    if (vimod_raw) {
+        CHECK_EQ(vimod_raw->kind, RS_CATALOG_KIND_VIMOD);
+        CHECK_EQ(vimod_raw->state, RS_CATALOG_STATE_AVAILABLE);
     }
     const RsCatalogEntryRecord *pack = find_entry(load.block, "packmod");
     CHECK(pack != nullptr);
@@ -451,6 +513,141 @@ static void test_mailbox(void) {
     CHECK(rs::hasStageRequest(dir + "/new/sub", "vimod-mod"));
 }
 
+static void test_catalog_stamp_and_refresh(void) {
+    const std::string root = make_tmp("cat-refresh");
+    const std::string catalog = root + "/catalog";
+    const std::string staged = root + "/staged";
+    const std::string mods = root + "/mods";
+    const std::string mailbox = root + "/mailbox";
+    make_dirs(catalog);
+    make_dirs(staged);
+    make_dirs(mods);
+    make_dirs(mailbox);
+
+    const std::string body =
+        "{\"schema\":\"rs-modbrowser-catalog/2\",\"mods\":["
+        "{\"id\":\"declrefresh\",\"name\":\"Decl Refresh\",\"version\":\"0.9.0\","
+        "\"author\":\"T\",\"kind\":\"decl\",\"size\":10},"
+        "{\"id\":\"pcmrefresh\",\"name\":\"PCM Refresh\",\"version\":\"1.0.0\","
+        "\"author\":\"T\",\"kind\":\"pcm\",\"size\":10},"
+        "{\"id\":\"vimodrefresh\",\"name\":\"VIMod Refresh\",\"version\":\"2.0.0\","
+        "\"author\":\"T\",\"kind\":\"vimod\",\"size\":10},"
+        "{\"id\":\"packrefresh\",\"name\":\"Pack Refresh\",\"version\":\"2.0.0\","
+        "\"author\":\"T\",\"kind\":\"vehicle_pack\",\"size\":10}"
+        "]}";
+    write_raw(catalog + "/mods.json", body);
+    std::string stage_error;
+    for (const char *id : {"declrefresh", "pcmrefresh", "vimodrefresh", "packrefresh"}) {
+        CHECK(rs::writeStageRequest(mailbox, id, stage_error));
+    }
+
+    rs::CatalogLoad queued = rs::loadCatalog(catalog, staged, mods, mailbox, false);
+    validate_block(queued.block);
+    for (const char *id : {"declrefresh", "pcmrefresh", "vimodrefresh", "packrefresh"}) {
+        const RsCatalogEntryRecord *rec = find_entry(queued.block, id);
+        CHECK(rec != nullptr);
+        if (rec) {
+            CHECK_EQ(rec->state, RS_CATALOG_STATE_QUEUED);
+        }
+    }
+
+    std::vector<rs::CatalogStateChange> changes;
+    CHECK_EQ(rs::checkQueuedCatalogUpdates(queued.block.data(), queued.block.size(), staged, mods, mailbox,
+                                           changes),
+             0u);
+
+    write_raw(mods + "/declrefresh.json", kDeclJson);
+    write_raw(staged + "/vimodrefresh/vimodrefresh.zip", "PK\x05\x06" + std::string(18, '\0'));
+    write_raw(staged + "/vimodrefresh.installed", installed_stamp_text("vimodrefresh", "2.0.0", "vimod"));
+    write_raw(staged + "/packrefresh.installed", installed_stamp_text("packrefresh", "2.0.0", "vehicle_pack"));
+    CHECK(rs::clearStageRequest(mailbox, "pcmrefresh"));
+
+    /* Raw VIModLoader files plus a stamp are not enough for a vimod entry. */
+    CHECK_EQ(rs::checkQueuedCatalogUpdates(queued.block.data(), queued.block.size(), staged, mods, mailbox,
+                                           changes),
+             3u);
+    for (const rs::CatalogStateChange &change : changes) {
+        CHECK_EQ(change.previous_state, RS_CATALOG_STATE_QUEUED);
+        CHECK(rs::setCatalogEntryState(queued.block, change.index, change.state));
+    }
+    validate_block(queued.block);
+    const RsCatalogEntryRecord *decl = find_entry(queued.block, "declrefresh");
+    const RsCatalogEntryRecord *pcm = find_entry(queued.block, "pcmrefresh");
+    const RsCatalogEntryRecord *vimod = find_entry(queued.block, "vimodrefresh");
+    const RsCatalogEntryRecord *pack = find_entry(queued.block, "packrefresh");
+    CHECK(decl && decl->state == RS_CATALOG_STATE_INSTALLED);
+    CHECK(pcm && pcm->state == RS_CATALOG_STATE_AVAILABLE);
+    CHECK(vimod && vimod->state == RS_CATALOG_STATE_QUEUED);
+    CHECK(pack && pack->state == RS_CATALOG_STATE_INSTALLED);
+
+    write_raw(staged + "/vimodrefresh.pcm", pcm_bytes("vimodrefresh"));
+    CHECK_EQ(rs::checkQueuedCatalogUpdates(queued.block.data(), queued.block.size(), staged, mods, mailbox,
+                                           changes),
+             1u);
+    for (const rs::CatalogStateChange &change : changes) {
+        CHECK_EQ(change.previous_state, RS_CATALOG_STATE_QUEUED);
+        CHECK(rs::setCatalogEntryState(queued.block, change.index, change.state));
+    }
+    validate_block(queued.block);
+    vimod = find_entry(queued.block, "vimodrefresh");
+    CHECK(vimod && vimod->state == RS_CATALOG_STATE_INSTALLED);
+    CHECK_EQ(rs::checkQueuedCatalogUpdates(queued.block.data(), queued.block.size(), staged, mods, mailbox,
+                                           changes),
+             0u);
+
+    uint32_t index = 99;
+    CHECK(rs::setCatalogEntryStateById(queued.block, "vimodrefresh", RS_CATALOG_STATE_QUEUED, index));
+    CHECK_EQ(index, 2u);
+    CHECK_EQ(rs::checkQueuedCatalogUpdates(queued.block.data(), queued.block.size(), staged, mods, mailbox,
+                                           changes),
+             1u);
+    CHECK(!rs::setCatalogEntryStateById(queued.block, "missing", RS_CATALOG_STATE_QUEUED, index));
+
+    /* An installed stamp with an older version is an UPDATE. */
+    const std::string update_root = make_tmp("cat-stamp-update");
+    write_raw(update_root + "/staged/vimodstamp.pcm", pcm_bytes("vimodstamp"));
+    write_raw(update_root + "/staged/vimodstamp.installed",
+              installed_stamp_text("vimodstamp", "1.0.0", "vimod"));
+    write_raw(update_root + "/staged/wrong.installed",
+              installed_stamp_text("wrong-id", "1.0.0", "vimod"));
+    write_raw(update_root + "/staged/vimodwrong.pcm", pcm_bytes("vimodwrong", "another-id"));
+    write_raw(update_root + "/staged/vimodwrong.installed",
+              installed_stamp_text("vimodwrong", "2.0.0", "vimod"));
+    std::string crc_bad = pcm_bytes("vimodcrc");
+    crc_bad.back() ^= 1;
+    write_raw(update_root + "/staged/vimodcrc.pcm", crc_bad);
+    write_raw(update_root + "/staged/vimodcrc.installed",
+              installed_stamp_text("vimodcrc", "2.0.0", "vimod"));
+    write_raw(update_root + "/staged/vimodkind.pcm", pcm_bytes("vimodkind"));
+    write_raw(update_root + "/staged/vimodkind.installed",
+              installed_stamp_text("vimodkind", "2.0.0", "pcm"));
+    write_raw(update_root + "/catalog/mods.json",
+              "{\"schema\":\"rs-modbrowser-catalog/2\",\"mods\":["
+              "{\"id\":\"vimodstamp\",\"name\":\"VIMod Stamp\",\"version\":\"2.0.0\","
+              "\"author\":\"T\",\"kind\":\"vimod\",\"size\":10},"
+              "{\"id\":\"vimodwrong\",\"name\":\"VIMod Wrong\",\"version\":\"2.0.0\","
+              "\"author\":\"T\",\"kind\":\"vimod\",\"size\":10},"
+              "{\"id\":\"vimodcrc\",\"name\":\"VIMod CRC\",\"version\":\"2.0.0\","
+              "\"author\":\"T\",\"kind\":\"vimod\",\"size\":10},"
+              "{\"id\":\"vimodkind\",\"name\":\"VIMod Kind\",\"version\":\"2.0.0\","
+              "\"author\":\"T\",\"kind\":\"vimod\",\"size\":10}]}");
+    rs::CatalogLoad update = rs::loadCatalog(update_root + "/catalog", update_root + "/staged",
+                                             update_root + "/mods", update_root + "/mailbox", false);
+    validate_block(update.block);
+    const RsCatalogEntryRecord *stamp = find_entry(update.block, "vimodstamp");
+    CHECK(stamp != nullptr);
+    if (stamp) {
+        CHECK_EQ(stamp->state, RS_CATALOG_STATE_UPDATE);
+        CHECK(str_at(update.block, stamp->installed_version_off) == "1.0.0");
+    }
+    const RsCatalogEntryRecord *wrong_id = find_entry(update.block, "vimodwrong");
+    CHECK(wrong_id && wrong_id->state == RS_CATALOG_STATE_AVAILABLE);
+    const RsCatalogEntryRecord *bad_crc = find_entry(update.block, "vimodcrc");
+    CHECK(bad_crc && bad_crc->state == RS_CATALOG_STATE_AVAILABLE);
+    const RsCatalogEntryRecord *bad_kind = find_entry(update.block, "vimodkind");
+    CHECK(bad_kind && bad_kind->state == RS_CATALOG_STATE_AVAILABLE);
+}
+
 int main() {
     char base[] = "/tmp/rs-catalog-test-XXXXXX";
     char *created = mkdtemp(base);
@@ -463,6 +660,7 @@ int main() {
     test_catalog_states();
     test_catalog_filtering_and_limits();
     test_mailbox();
+    test_catalog_stamp_and_refresh();
 
     const std::string cleanup = "rm -rf '" + g_tmp + "'";
     (void)std::system(cleanup.c_str());

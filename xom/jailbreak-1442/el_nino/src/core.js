@@ -1,32 +1,53 @@
 //#region Logger
+// El Nino interim baseline wrapper: the first two terminal lines are always credit lines.
+// Routine logs are white; milestone lines are green; errors stay red
+// and surface the restart banner.
+const ELNINO_CREDIT_LINE = 'El Nino 14.42 Full Jailbreak — interim baseline — El Nino chain by BreadJS, Ascend & GK1899 (GPL-3.0)';
+const ELNINO_COMPONENT_LINE = 'Components: autoloader by eymenhuda · Payload Manager by itsPLK · elfldr by ps5-payload-dev';
+
 const logger = {
   init() {
     this.console = document.getElementById('console');
+    this._write_credit_header();
+  },
+
+  _write_credit_header() {
+    if (!this.console || this._credit_header_written) return;
+    this._credit_header_written = true;
+    this._append_line(ELNINO_CREDIT_LINE + '\n', 'log-credit');
+    this._append_line(ELNINO_COMPONENT_LINE + '\n', 'log-borrowed');
+    this._scroll();
   },
 
   info(msg) {
-    this.log('[+]', msg);
+    this.log('[+]', msg, 'log-info');
+  },
+
+  ok(msg) {
+    this.log('', msg, 'log-step');
   },
 
   error(msg) {
-    this.log('[-]', msg);
+    this.log('[-]', msg, 'log-err');
   },
 
-  log(prefix, msg) {
-    if (this.console) {
-      const line = `${prefix} ${String(msg).replace(/\n/g, `\n${prefix} `)}\n`;
-      if (prefix === '[-]') {
-        // Negative/error lines render red, and a restart notice is surfaced.
-        const span = document.createElement('span');
-        span.className = 'log-err';
-        span.textContent = line;
-        this.console.appendChild(span);
-        this.restart_notice();
-      } else {
-        this.console.append(line);
-      }
-      this.console.scrollTop = this.console.scrollHeight;
+  // Routine detail stays out of the terminal; major milestones use ok/screen_step.
+  debug(_msg) {},
+
+  log(prefix, msg, className) {
+    if (!this.console) return;
+    this._write_credit_header();
+    const lead = prefix ? `${prefix} ` : '';
+    const continuation = prefix ? lead : '  ';
+    const body = String(msg).replace(/\n/g, `\n${continuation}`);
+    const line = `${lead}${body}\n`;
+    this._append_line(line, className || (prefix === '[-]' ? 'log-err' : 'log-info'));
+
+    if (prefix === '[-]') {
+      // Negative/error lines render red, and a restart notice is surfaced.
+      this.restart_notice();
     }
+    this._scroll();
 
     if (typeof beacon === 'function') {
       try {
@@ -34,6 +55,22 @@ const logger = {
         flush_beacons();
       } catch (ignore_beacon) {}
     }
+  },
+
+  _append_line(text, className) {
+    if (!this.console) return;
+    if (typeof document !== 'undefined' && document && typeof document.createElement === 'function') {
+      const span = document.createElement('span');
+      span.className = className;
+      span.textContent = text;
+      this.console.appendChild(span);
+    } else {
+      this.console.append(text);
+    }
+  },
+
+  _scroll() {
+    if (this.console) this.console.scrollTop = this.console.scrollHeight;
   },
 
   // Shown once per page load, the first time an error ([-]) is logged: tells the
@@ -56,7 +93,7 @@ function log(message) {
 }
 //#endregion
 
-//#region On-screen progress steps
+//#region On-screen milestone steps
 // Mirror a curated set of chain milestones to the on-screen #console so the page
 // shows a clean step-by-step from beginning to end — one line per step (deduped),
 // not every internal probe. screen_step() is called from beacon() (the single
@@ -101,6 +138,12 @@ const SCREEN_STEPS = [
   ['p12esc2-elx-ret', 'ELF: entry returned'],
 ];
 
+const SCREEN_LABELS = [];
+for (let i = 0; i < SCREEN_STEPS.length; i++) {
+  if (SCREEN_LABELS.indexOf(SCREEN_STEPS[i][1]) === -1) SCREEN_LABELS.push(SCREEN_STEPS[i][1]);
+}
+const SCREEN_TOTAL = SCREEN_LABELS.length;
+
 const screen_shown = new Set();
 
 function screen_step(tag, data) {
@@ -135,7 +178,7 @@ function screen_step(tag, data) {
 
     if (!label || screen_shown.has(label)) return; // one line per step
     screen_shown.add(label);
-    logger.info(`\u2713 ${label}`);
+    logger.ok(`\u2713 ${label}`);
   } catch (ignore_screen_step) {}
 }
 //#endregion
@@ -269,7 +312,7 @@ const version = {
   init() {
     const ua = navigator.userAgent;
 
-    logger.info(`Agent: ${ua}`);
+    logger.debug(`Agent: ${ua}`);
 
     const match = /PlayStation\s+(\d+)[/ ](\d+)\.(\d+)/.exec(ua);
     if (!match) {

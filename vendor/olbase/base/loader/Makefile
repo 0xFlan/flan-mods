@@ -14,9 +14,11 @@ SRC      := $(wildcard base/loader/src/*.cpp) base/core/src/text.cpp
 # RetailStack loader-side mod scanner and session markers live in the repo root.
 RS_ROOT  ?= ../..
 RS_SRC   := $(wildcard $(RS_ROOT)/loader/rs/*.cpp)
+PCM_RUNTIME_SRC := $(wildcard $(RS_ROOT)/pcm/runtime/*.cpp)
 CXXFLAGS := -std=c++20 -fno-exceptions -fno-rtti -Wall -Wextra -Wno-missing-field-initializers -Werror -O2 \
             -Ibase/loader/include -Ibase/core/include -Ibase/include -I$(GENERATED) \
-            -I$(RS_ROOT)/sdk/include -I$(RS_ROOT)/host/rs -I$(RS_ROOT)/loader -isystem base/third_party
+            -I$(RS_ROOT)/sdk/include -I$(RS_ROOT)/host/rs -I$(RS_ROOT)/loader -I$(RS_ROOT)/pcm/runtime \
+            -isystem base/third_party
 
 # A release has neither debug information nor the folders of whoever built it.
 ifeq ($(RELEASE),1)
@@ -57,10 +59,11 @@ endif
 # One folder of objects for each output, as the flags differ.
 OBJ_DIR := $(dir $(GENERATED))objects/$(notdir $(basename $(OUT)))
 OBJ     := $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(SRC)) \
-           $(patsubst $(RS_ROOT)/%.cpp,$(OBJ_DIR)/rs/%.o,$(RS_SRC))
+           $(patsubst $(RS_ROOT)/%.cpp,$(OBJ_DIR)/rs/%.o,$(RS_SRC) $(PCM_RUNTIME_SRC))
 HEADERS := $(wildcard base/third_party/*/* base/loader/include/ol_loader/*.hpp base/core/include/core/*.hpp \
            base/include/ol/*.hpp $(GENERATED)/*.hpp) \
-           $(wildcard $(RS_ROOT)/host/rs/*.h $(RS_ROOT)/host/rs/*.hpp $(RS_ROOT)/loader/rs/*.hpp)
+           $(wildcard $(RS_ROOT)/host/rs/*.h $(RS_ROOT)/host/rs/*.hpp $(RS_ROOT)/loader/rs/*.hpp \
+           $(RS_ROOT)/pcm/runtime/*.hpp)
 
 .PHONY: all deploy
 

@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "pcm_crc32.hpp"
+#include "pcm_exceptions.hpp"
 #include "pcm_json.hpp"
 #include "pcm_limits.hpp"
 #include "pcm_sha256.hpp"
@@ -39,11 +40,15 @@ uint64_t load_u64(const uint8_t* p) {
 
 PcmStatus fail(std::string* err, PcmStatus status, const char* message) {
   if (err != nullptr) {
+#if PCM_HAS_EXCEPTIONS
     try {
       *err = message;
     } catch (...) {
       // Error text is optional; never let it escape the API.
     }
+#else
+    *err = message;
+#endif
   }
   return status;
 }
@@ -1068,12 +1073,15 @@ PcmStatus parse_package(const uint8_t* data, size_t size, PcmPackage& out,
   if (data == nullptr) {
     return fail(err, PcmStatus::NullArgument, "package data is null");
   }
+#if PCM_HAS_EXCEPTIONS
   try {
+#endif
     PcmStatus status = parse_impl(data, size, out, err);
     if (status != PcmStatus::Ok) {
       reset_package(out);
     }
     return status;
+#if PCM_HAS_EXCEPTIONS
   } catch (const std::bad_alloc&) {
     reset_package(out);
     return fail(err, PcmStatus::OutOfMemory, "out of memory");
@@ -1081,6 +1089,7 @@ PcmStatus parse_package(const uint8_t* data, size_t size, PcmPackage& out,
     reset_package(out);
     return fail(err, PcmStatus::Internal, "internal error");
   }
+#endif
 }
 
 PcmStatus verify_package(const uint8_t* data, size_t size,
@@ -1091,13 +1100,17 @@ PcmStatus verify_package(const uint8_t* data, size_t size,
   if (data == nullptr) {
     return fail(err, PcmStatus::NullArgument, "package data is null");
   }
+#if PCM_HAS_EXCEPTIONS
   try {
+#endif
     return verify_impl(data, size, pkg, err);
+#if PCM_HAS_EXCEPTIONS
   } catch (const std::bad_alloc&) {
     return fail(err, PcmStatus::OutOfMemory, "out of memory");
   } catch (...) {
     return fail(err, PcmStatus::Internal, "internal error");
   }
+#endif
 }
 
 }  // namespace pcm

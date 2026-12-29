@@ -15,6 +15,9 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from c0_test_helpers import copy_bundle_files, find_bun, load_checker as load_helper
+
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO.parent
 TOOL = REPO / "tools" / "c0_bundle_check.py"
@@ -23,25 +26,10 @@ LOCAL_BUNDLE = (BUNDLE / "bundle-manifest.json").is_file()
 
 
 def load_checker():
-    spec = importlib.util.spec_from_file_location("c0_bundle_check", TOOL)
-    module = importlib.util.module_from_spec(spec)
-    assert spec is not None and spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+    return load_helper("c0_bundle_check")
 
 
 c0 = load_checker()
-
-
-def find_bun() -> str | None:
-    for candidate in (
-        os.environ.get("BUN"),
-        "/opt/homebrew/bin/bun",
-        shutil.which("bun"),
-    ):
-        if candidate and Path(candidate).is_file():
-            return candidate
-    return None
 
 
 @unittest.skipUnless(LOCAL_BUNDLE, f"local-only C0 bundle not present: {BUNDLE}")
@@ -100,13 +88,7 @@ class C0BundleTests(unittest.TestCase):
         }
 
     def copy_bundle(self) -> Path:
-        bundle_dir = Path(self.tmp.name) / "bundle"
-        if bundle_dir.exists():
-            shutil.rmtree(bundle_dir)
-        bundle_dir.mkdir(parents=True)
-        for rel in c0.BUNDLE_FILES:
-            shutil.copyfile(BUNDLE / rel, bundle_dir / rel)
-        return bundle_dir
+        return copy_bundle_files(BUNDLE, Path(self.tmp.name) / "bundle", c0.BUNDLE_FILES)
 
     def seal(self, bundle_dir: Path, approval: dict | None = None) -> dict:
         result = c0.write_manifest(bundle_dir)

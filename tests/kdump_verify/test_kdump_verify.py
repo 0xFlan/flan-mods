@@ -204,7 +204,9 @@ class KdumpVerifyTests(unittest.TestCase):
         self.assertTrue(cross["stack_guard_differs"])
 
         nosys42 = 0xFFFFFFFF9DC60000 + kv.SPECS["14.42"]["nosys_off"]
-        selected = set(kv.SPECS["14.42"]["selected_sysent"])
+        selected = set(kv.SPECS["14.42"]["selected_sysent"]) | set(
+            kv.SPECS["14.42"]["numeric_sysent"]
+        )
         target_index = None
         for index in range(kv.SYSENT_COUNT):
             entry = kv.SYSENT_TABLE_OFF + index * kv.SYSENT_ENTRY_SIZE
@@ -225,6 +227,111 @@ class KdumpVerifyTests(unittest.TestCase):
             with self.assertRaises(kv.VerifyError) as cm:
                 kv.verify_cross_build(bad42, self.d40, check_hash=False)
             self.assertEqual(cm.exception.code, "CROSS_BUILD_MISMATCH")
+
+    def test_pagertab_vm_phys_segs_and_klog_record_only(self) -> None:
+        for fw, data in (("14.42", self.d42), ("14.40", self.d40)):
+            result = kv.verify_firmware(fw, data)
+            pager = result["checks"]["pagertab"]
+            self.assertEqual(pager["offset"], hex(kv.PAGERTAB_OFFSET))
+            self.assertEqual(pager["count"], 13)
+            self.assertTrue(pager["special"]["5_eq_8"])
+            self.assertEqual(pager["data_relative"][2], "0x1546400")
+            self.assertEqual(pager["data_relative"][7], "0x153da50")
+            self.assertEqual(pager["data_relative"][5], "0xe13db8")
+            segs = result["checks"]["vm_phys_segs"]
+            self.assertEqual(segs["count"], 9)
+            self.assertEqual(segs["zero_terminator_offset"], "0x2a3db08")
+            self.assertEqual(segs["gap"], ["0x64000000", "0x6482c000"])
+            self.assertEqual(len(segs["entries"]), 9)
+
+        cases = [
+            ([(kv.PAGERTAB_OFFSET + 8 * 2, qword(0xFFFFFFFF9E940000 + 0x1546408))], "PAGERTAB_MISMATCH"),
+            ([(kv.PAGERTAB_OFFSET + 8 * 8, qword(0xFFFFFFFF9E940000 + 0x1546400))], "PAGERTAB_MISMATCH"),
+            ([(kv.PAGERTAB_OFFSET + 8 * 7, qword(0xFFFFFFFF9E940000 + 0x153da58))], "PAGERTAB_MISMATCH"),
+            ([(kv.VM_PHYS_SEGS_OFFSET, qword(0))], "VM_PHYS_SEGS_MISMATCH"),
+            ([(kv.VM_PHYS_SEGS_OFFSET + 4 * kv.VM_PHYS_SEG_STRIDE + 8, qword(0x64100000))], "VM_PHYS_SEGS_MISMATCH"),
+            ([(kv.VM_PHYS_SEGS_OFFSET + 2 * kv.VM_PHYS_SEG_STRIDE + 0x18, qword(1))], "VM_PHYS_SEGS_MISMATCH"),
+            ([(kv.VM_PHYS_SEGS_OFFSET + kv.VM_PHYS_SEG_ZERO_OFF, qword(1))], "VM_PHYS_SEGS_MISMATCH"),
+        ]
+        for patches, expected_code in cases:
+            with self.subTest(patches=[hex(p[0]) for p in patches], code=expected_code):
+                bad = patch_bytes(self.d42, patches)
+                with self.assertRaises(kv.VerifyError) as cm:
+                    kv.verify_firmware("14.42", bad, check_hash=False)
+                self.assertEqual(cm.exception.code, expected_code)
+
+        klog = kv.KLOG_DEFAULT_1442
+        self.assertTrue(klog.is_file())
+        record = kv.verify_klog_dipsw(klog, expected_sha256=kv.KLOG_DIPSW161_SHA256)
+        self.assertTrue(record["record_only"])
+        self.assertFalse(record["nptxo_call_authorized"])
+        self.assertEqual(record["line_no"], 1235)
+        self.assertEqual(record["line"], "dipsw(161) == 0 NPTXO Path Enabled")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            good = tmpdir / "klog.txt"
+            good.write_text("boot line\n" + kv.KLOG_DIPSW161_LINE + "\n", encoding="utf-8")
+            ok = kv.verify_klog_dipsw(good)
+            self.assertEqual(ok["line_no"], 2)
+            with self.assertRaises(kv.VerifyError) as cm:
+                kv.verify_klog_dipsw(good, expected_sha256="0" * 64)
+            self.assertEqual(cm.exception.code, "KLOG_MISMATCH")
+            dup = tmpdir / "dup.txt"
+            dup.write_text(kv.KLOG_DIPSW161_LINE + "\n" + kv.KLOG_DIPSW161_LINE + "\n", encoding="utf-8")
+            with self.assertRaises(kv.VerifyError) as cm:
+                kv.verify_klog_dipsw(dup)
+            self.assertEqual(cm.exception.code, "KLOG_MISMATCH")
+            missing = tmpdir / "missing.txt"
+            missing.write_text("no dipsw line\n", encoding="utf-8")
+            with self.assertRaises(kv.VerifyError) as cm:
+                kv.verify_klog_dipsw(missing)
+            self.assertEqual(cm.exception.code, "KLOG_MISMATCH")
+            with self.assertRaises(kv.VerifyError) as cm:
+                kv.verify_klog_dipsw(tmpdir / "absent.txt")
+            self.assertEqual(cm.exception.code, "KLOG_MISMATCH")
+
+        loaded = kv.load_dump("14.42", DUMP42)[1]
+        self.assertTrue(loaded["klog"]["checked"])
+        self.assertTrue(loaded["klog"]["record_only"])
+
+    def test_sysent_expanded_arities_and_numeric_only_entries(self) -> None:
+        r42 = kv.verify_firmware("14.42", self.d42)
+        selected = r42["checks"]["sysent"]["selected"]
+        for number, name, narg in (
+            ("5", "open", 3),
+            ("54", "ioctl", 3),
+            ("480", "ftruncate", 2),
+            ("482", "shm_open", 3),
+        ):
+            self.assertEqual(selected[number]["name"], name)
+            self.assertEqual(selected[number]["narg"], narg)
+        numeric = r42["checks"]["sysent"]["numeric"]
+        self.assertNotIn("203", selected)
+        self.assertEqual(numeric["203"]["narg"], 2)
+        self.assertEqual(numeric["203"]["label"], "numeric-only")
+        self.assertEqual(numeric["203"]["handler"], hex(0xFFFFFFFF9DC60000 + 0x255988))
+        for number, narg in (("1", 1), ("2", 0), ("7", 4), ("59", 3), ("73", 2), ("133", 6), ("563", 1), ("588", 3)):
+            self.assertEqual(numeric[number]["narg"], narg, number)
+            self.assertEqual(numeric[number]["label"], "numeric-only")
+
+        def with_narg(number: int, narg: int) -> bytes:
+            off = kv.SYSENT_TABLE_OFF + number * kv.SYSENT_ENTRY_SIZE
+            return patch_bytes(self.d42, [(off, u32(narg))])
+
+        cases = [
+            with_narg(5, 4),
+            with_narg(54, 2),
+            with_narg(203, 3),
+            with_narg(59, 2),
+            patch_bytes(self.d42, [(kv.SYSENT_TABLE_OFF + 59 * kv.SYSENT_ENTRY_SIZE + 8, qword(0xFFFFFFFF9DC60000 + 0x2557F8))]),
+            patch_bytes(self.d42, [(kv.SYSENT_TABLE_OFF + 203 * kv.SYSENT_ENTRY_SIZE + 8, qword(0xFFFFFFFF9DC60000 + 0x255990))]),
+        ]
+        for bad in cases:
+            with self.subTest():
+                with self.assertRaises(kv.VerifyError) as cm:
+                    kv.verify_firmware("14.42", bad, check_hash=False)
+                self.assertEqual(cm.exception.code, "SYSENT_MISMATCH")
 
     def test_paid_fallback_record_only_and_mutations(self) -> None:
         for fw, data in (("14.42", self.d42), ("14.40", self.d40)):

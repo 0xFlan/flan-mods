@@ -84,8 +84,16 @@ const char *const explosionNames[] = {
     nullptr,
 };
 
+int32_t explosionChoiceCount() {
+    int32_t count = 0;
+    while (explosionNames[count] != nullptr) {
+        count++;
+    }
+    return count;
+}
+
 ExplosionKind chosenExplosion(int32_t choice) {
-    return static_cast<ExplosionKind>(kinds[choice]);
+    return static_cast<ExplosionKind>(choice > 0 && choice < count(kinds) ? kinds[choice] : 0);
 }
 
 void explodeAt(const Vec3 &position, ExplosionKind kind, float damage) {

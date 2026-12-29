@@ -264,6 +264,24 @@ def _make_good(out_dir: Path) -> None:
         raise RuntimeError(f"good fixture exit {result.exit_code}: {result.report}")
 
 
+def _make_tail(out_dir: Path) -> None:
+    """Image size is not a page multiple: the final page holds a sparse tail."""
+    manifest = _craft_manifest(
+        "tail",
+        "Tail Image",
+        sections=[
+            {"rva": 0, "vsize": 0x1000, "flags": 5},  # R | X
+            {"rva": 0x1000, "vsize": 0x1801, "flags": 3},  # R | W through 0x2801
+        ],
+        loadable=True,
+    )
+    img = manifest["images"][0]
+    img["image_size"] = 0x2801
+    img["entry_rva"] = 0x100
+    blob = b"\xC3" + bytes(0x2801 - 1)
+    _finish_package(out_dir / "tail.pcm", manifest, [(0, blob)])
+
+
 def _make_gap(out_dir: Path) -> None:
     mod = out_dir / "work" / "gap"
     mod.mkdir(parents=True, exist_ok=True)
@@ -339,6 +357,7 @@ def main(argv: list[str]) -> int:
     out_dir = Path(argv[1])
     out_dir.mkdir(parents=True, exist_ok=True)
     _make_good(out_dir)
+    _make_tail(out_dir)
     _make_gap(out_dir)
     _make_wx(out_dir)
     _make_empty(out_dir)
@@ -347,7 +366,7 @@ def main(argv: list[str]) -> int:
     _make_bad_layout(out_dir, name="badbounds", delta=16)
     _make_edge_fixtures(out_dir)
     print("fixtures written to", out_dir)
-    for name in ("good", "gap", "wx", "empty", "wxload", "badalign", "badbounds",
+    for name in ("good", "tail", "gap", "wx", "empty", "wxload", "badalign", "badbounds",
                  "negzero", "depth7", "biguint"):
         path = out_dir / f"{name}.pcm"
         print(f"{name}: {path} ({path.stat().st_size} bytes)")

@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://retail-stack.local/schemas/rs-stage-approval.schema.json",
+  "title": "rs-stage-approval/1",
+  "description": "Operator-filled stage approval. Start as TEMPLATE_NOT_APPROVED; gates with requires_offsets=true require pinned_anchors offsets_id/offsets_sha256/anchorB_base; C0.1 uses registry_id 14.42-c0.1-entry-only-r231233 and non-offset pinned_anchors. Per-gate stage_extras requirements come from rs-gate-registry.json; gate enums are schema-synced to it. validate-approval --artifact-map <json> maps every required gate hash key to a file path and verifies SHA-256.",
+  "type": "object",
+  "format": "rs-stage-approval/1",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "registry_id",
+    "firmware",
+    "ua_exact",
+    "kernel_build",
+    "kernel_build_offset",
+    "dump_sha256",
+    "gate",
+    "stage",
+    "lane",
+    "scope",
+    "hashes",
+    "pinned_anchors",
+    "status",
+    "approval_complete",
+    "run_authorized",
+    "operator",
+    "approved_utc",
+    "boot_counter",
+    "console_state",
+    "criteria",
+    "stage_extras"
+  ],
+  "properties": {
+    "schema": {"const": "rs-stage-approval/1"},
+    "registry_id": {"type": "string", "minLength": 1, "description": "14.42-r231233, or 14.42-c0.1-entry-only-r231233 for gate C0.1"},
+    "firmware": {"const": "14.42"},
+    "ua_exact": {"const": "PlayStation 5/14.42"},
+    "kernel_build": {"const": "r231233/releases/14.42 Dec 10 2026 11:49:12"},
+    "kernel_build_offset": {"const": "0xdd4380"},
+    "dump_sha256": {"const": "46e735c5d3deb6a9693f451f8d2c549f1dd661aa4eb52683b93d17e6d1077c51"},
+    "gate": {"type": "string", "enum": ["C0.1", "G1", "B2a", "B2b", "B2c", "B2d", "B2e", "G2b", "G2", "T3", "K1a", "K2", "K1b", "PK3", "K3", "K4", "K4b", "K5", "C-K1a", "C-K2", "C-K1b", "C-PK3", "C-K3", "C-K4", "C-K4b", "K5-lab", "F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "RM-0", "RM-1", "RM-2", "D1", "D2", "D3", "D4", "D5", "D6", "D7"]},
+    "stage": {"type": "string", "description": "must equal gate"},
+    "lane": {"type": "string", "enum": ["entry-bridge", "kernel-loader", "delivery", "restmode"]},
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "arw": {"type": "boolean"},
+        "r3": {"type": "boolean"},
+        "gpu": {"type": "boolean"},
+        "kernel": {"type": "boolean"},
+        "loader": {"type": "boolean"},
+        "restmode": {"type": "boolean"}
+      }
+    },
+    "hashes": {
+      "type": "object",
+      "description": "Required keys per gate: C0.1 bundle+manifest; G1 bundle+elf; B2*/G2*/K1*-K4b bundle; T3 elf; K5/K5-lab bundle+page+elf; F/RM/D bundle. Values are 64 lowercase hex.",
+      "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    },
+    "pinned_anchors": {
+      "type": "object",
+      "description": "requires_offsets=true gates: offsets_id, offsets_sha256 (64 hex), anchorB_base (positive int or hex). Non-offset gates (C0.1, G1, F*, RM-*, D*): non-empty non-placeholder anchors (C0.1 uses bundle_sha256/manifest_sha256)."
+    },
+    "status": {"type": "string", "enum": ["TEMPLATE_NOT_APPROVED", "APPROVED"]},
+    "approval_complete": {"type": "boolean"},
+    "run_authorized": {"type": "boolean"},
+    "operator": {"type": ["string", "null"]},
+    "approved_utc": {"type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$"},
+    "boot_counter": {"type": ["integer", "null"], "minimum": 1},
+    "console_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fresh_full_power_off_on": {"type": ["boolean", "null"]},
+        "no_game_or_fpkg_open": {"type": ["boolean", "null"]},
+        "not_rest_mode": {"type": ["boolean", "null"]},
+        "firmware_observed": {"type": ["string", "null"]},
+        "ua_observed": {"type": ["string", "null"]},
+        "loader_versions": {"type": ["string", "null"]}
+      }
+    },
+    "criteria": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pass": {"type": ["array", "null"], "items": {"type": "string"}},
+        "stop": {"type": ["array", "null"], "items": {"type": "string"}},
+        "repeat": {"type": ["array", "null"], "items": {"type": "string"}}
+      }
+    },
+    "stage_extras": {
+      "type": "object",
+      "description": "Required non-placeholder keys per gate: T3 gc_abi_id, marker_a_hex, marker_b_hex, guard_hex, packet_count, leaf_snapshot; PK3/C-PK3 stub_sha256, nonce_hex; K5/K5-lab manifest_id, payload_sha256, loader_sha256; others none."
+    },
+    "template_note": {"type": ["string", "null"]}
+  },
+  "x-invariants": [
+    "status=TEMPLATE_NOT_APPROVED requires approval_complete=false and run_authorized=false",
+    "status=APPROVED requires approval_complete=true, run_authorized=true and all operator fields filled",
+    "approval_complete and run_authorized must agree",
+    "any file change regenerates hashes and invalidates approval",
+    "--artifact-map <json> must map every required gate hash key (bundle, manifest, elf, page as required) to an existing file whose SHA-256 equals hashes[key]; missing/unknown keys or mismatches reject",
+    "gate enum equals the 44 gates in rs-gate-registry.json (synced by tests/rs_report_check)"
+  ]
+}

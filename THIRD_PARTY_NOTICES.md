@@ -3,6 +3,9 @@
 Status: 2026-12-28. `vendor/olbase/` and
 `xom/jailbreak-1442/` contain vendored code (see §1). This file records the
 notices that apply to the vendored pieces and the reference-only projects.
+Flan v1 borrowed-lines ledger: root `BORROWED-LINES.md`. Open vendor rows
+(kstuff, ShadowMountPlus, ftpsrv; observed local facts recorded, upstream
+facts UNRESOLVED): `vendor-rows/`.
 When another component is vendored, add its exact source snapshot/commit and
 keep its license file. Full license map: `LICENSE-MATRIX.md`. This is
 engineering and license-hygiene information, not legal advice.

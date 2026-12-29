@@ -24,6 +24,8 @@ CXXFLAGS="-std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -
     "$ROOT/pcm/runtime/pcm_sha256.cpp" \
     "$ROOT/pcm/runtime/pcm_json.cpp" \
     "$ROOT/pcm/runtime/pcm_package.cpp" \
+    "$ROOT/pcm/runtime/pcm_layout.cpp" \
+    "$ROOT/pcm/runtime/pcm_image_checks.cpp" \
     "$ROOT/pcm/runtime/pcm_loader.cpp" \
     "$ROOT/pcm/shim/pcm_shim.cpp" \
     "$ROOT/pcm/shim/pcm_shim_crt.cpp" \
@@ -43,6 +45,8 @@ CXXFLAGS="-std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -
     "$ROOT/pcm/runtime/pcm_sha256.cpp" \
     "$ROOT/pcm/runtime/pcm_json.cpp" \
     "$ROOT/pcm/runtime/pcm_package.cpp" \
+    "$ROOT/pcm/runtime/pcm_layout.cpp" \
+    "$ROOT/pcm/runtime/pcm_image_checks.cpp" \
     "$ROOT/pcm/runtime/pcm_loader.cpp" \
     "$ROOT/pcm/shim/pcm_shim.cpp" \
     "$ROOT/pcm/shim/pcm_shim_crt.cpp" \

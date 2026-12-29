@@ -39,6 +39,10 @@ struct MemoryRequest {
  * return after it. */
 MachineCode memoryStub(uint64_t previous, uint64_t request, uint64_t systemCall, uint64_t size, uint64_t codeSize);
 
+/* The same as memoryStub, but leaves the whole new memory read-write and does no mprotect call. `size` must be a
+ * non-zero multiple of 16 KiB and fit in 32 bits. Returns an empty code when the arguments are not safe. */
+MachineCode memoryStubRaw(uint64_t previous, uint64_t request, uint64_t systemCall, uint64_t size);
+
 /* What the test routine for the controller slot keeps, and what it needs. All zero at first but for the context. */
 struct PadProbe {
     uint32_t inside;    /* calls that have not returned */

@@ -23,6 +23,30 @@ JB = RETAIL / "xom" / "jailbreak-1442"
 ELNINO = JB / "el_nino"
 AUTOLOADER = JB / "autoloader"
 WAKE = JB / "wake-supervisor"
+GPU_LAB = JB / "flan-gpu-lab"
+LOADER = JB / "flan-loader"
+LOADER_REQUIRED_FILES = ("LICENSE", "NOTICE.md", "README.md", "Makefile")
+LOADER_TOP_DIRS = {"stub", "include", "src", "tools"}
+LOADER_STUB_FILES = {
+    "k3_pic_stub.S",
+    "k3_stub.hex",
+    "k3_stub.sha256",
+    "build_k3_stub.sh",
+    "README.md",
+}
+LOADER_DIR_FILES = {
+    "include": {"rs_k5_core.h"},
+    "src": {"rs_k5_core.c"},
+    "tools": {"build_k5_core.sh"},
+}
+GPU_LAB_REQUIRED_FILES = ("LICENSE", "NOTICE.md", "README.md", "Makefile")
+GPU_LAB_TOP_DIRS = {"fixtures", "include", "src", "tools"}
+GPU_LAB_DIR_SUFFIXES = {
+    "fixtures": {".json"},
+    "include": {".c", ".h"},
+    "src": {".c", ".h"},
+    "tools": {".py", ".sh"},
+}
 BUILD = RETAIL / "build" / "jailbreak-1442"
 TOOLS = RETAIL / "tools"
 TESTS = RETAIL / "tests"
@@ -35,7 +59,7 @@ ELFLDR_SHA256 = "64f883bd4270f5d265df0761913db550dbe9e8910169e2e637033ed954bebea
 PLDMGR_SIZE = 2845144
 PLDMGR_SHA256 = "a8034055d6f9beaf4dffa4601d6505172579ab0c5f16874966f3bae89efce39f"
 BUILD_INSTALLER_SIZE = 2770176
-BUILD_INSTALLER_SHA256 = "ae184e9d9928980c1aee5d2256d381ec603e46469609ead5b258cb1c9fbe21c1"
+BUILD_INSTALLER_SHA256 = "5e40715d30efc5e209e3cf086262ee26c82a312a745db4dda06f57eaaaec8aa8"
 WAKE_HASHES = {
     "rs_wake_supervisor.elf": "ac3323823811f55bbea49fe3d54efa3c4db7551177b7ab33e4d692b8125a82f8",
     "rs_wake_supervisor_test.elf": "a310c4387f9c43e1b72638d687e7b3fcc551b7784074b06006b2f924c2d80c06",
@@ -655,11 +679,12 @@ class BuildTreeTests(unittest.TestCase):
                     self.assertNotIn("RSHandoff", text)
 
         top_dirs = {p.name for p in JB.iterdir() if p.is_dir()}
+        required_top_dirs = {"el_nino", "autoloader", "wake-supervisor", "flan-gpu-lab", "flan-loader"}
         self.assertTrue(
-            {"el_nino", "autoloader", "wake-supervisor"} <= top_dirs,
-            f"missing required jailbreak tree dirs: {top_dirs}",
+            required_top_dirs <= top_dirs,
+            f"missing required jailbreak tree dirs: {sorted(required_top_dirs - top_dirs)}",
         )
-        for dirname in top_dirs - {"el_nino", "autoloader", "wake-supervisor"}:
+        for dirname in sorted(top_dirs - required_top_dirs - {"docs", "doc"}):
             self.assertIn(dirname, {"docs", "doc"}, f"unexpected top-level dir: {dirname}")
         for entry in JB.iterdir():
             if entry.is_file():
@@ -667,6 +692,160 @@ class BuildTreeTests(unittest.TestCase):
                     entry.suffix.lower(), {".md", ".txt", ".sha256"},
                     f"unexpected top-level file in jailbreak tree: {entry.name}",
                 )
+
+    def test_flan_gpu_lab_gpl_tree(self) -> None:
+        """Own GPL T3 lab tree stays separate, complete, and free of binaries."""
+        self.assertTrue(GPU_LAB.is_dir(), f"missing GPL tree: {GPU_LAB}")
+
+        entries = sorted(GPU_LAB.iterdir())
+        self.assertFalse(
+            [p.name for p in entries if p.is_symlink()],
+            "flan-gpu-lab must not contain symlinks",
+        )
+        top_files = {p.name for p in entries if p.is_file()}
+        top_dirs = {p.name for p in entries if p.is_dir()}
+        self.assertEqual(
+            top_files, set(GPU_LAB_REQUIRED_FILES),
+            f"unexpected/missing flan-gpu-lab top-level files: {sorted(top_files)}",
+        )
+        self.assertEqual(
+            top_dirs, GPU_LAB_TOP_DIRS,
+            f"unexpected/missing flan-gpu-lab directories: {sorted(top_dirs)}",
+        )
+
+        seen_suffixes: set[str] = set()
+        for dirname, allowed_suffixes in GPU_LAB_DIR_SUFFIXES.items():
+            directory = GPU_LAB / dirname
+            self.assertTrue(directory.is_dir(), f"missing flan-gpu-lab/{dirname}")
+            files = sorted(directory.iterdir())
+            self.assertTrue(files, f"flan-gpu-lab/{dirname} is empty")
+            for path in files:
+                with self.subTest(path=path):
+                    self.assertFalse(path.is_symlink(), f"symlink in flan-gpu-lab: {path}")
+                    self.assertTrue(path.is_file(), f"unexpected non-file in flan-gpu-lab: {path}")
+                    self.assertIn(
+                        path.suffix.lower(), allowed_suffixes,
+                        f"unexpected file type in flan-gpu-lab/{dirname}: {path.name}",
+                    )
+                    seen_suffixes.add(path.suffix.lower())
+        self.assertTrue({".c", ".h"} <= seen_suffixes, "flan-gpu-lab needs C source and header files")
+
+        license_path = GPU_LAB / "LICENSE"
+        self.assertTrue(license_path.is_file(), f"missing license: {license_path}")
+        license_text = license_path.read_text(encoding="utf-8", errors="ignore")
+        self.assertIn("GNU GENERAL PUBLIC LICENSE", license_text)
+        self.assertIn("Version 3", license_text)
+        notice = (GPU_LAB / "NOTICE.md").read_text(encoding="utf-8")
+        notice_lower = notice.lower()
+        for needle in ("gpl-3.0-or-later", "own code", "no console contact", "t3"):
+            self.assertIn(needle, notice_lower, f"flan-gpu-lab/NOTICE.md must mention {needle!r}")
+        readme = (GPU_LAB / "README.md").read_text(encoding="utf-8").lower()
+        for needle in ("[u]", "preflight", "dry-run"):
+            self.assertIn(needle, readme, f"flan-gpu-lab/README.md must mention {needle!r}")
+        self.assertTrue(
+            (GPU_LAB / "Makefile").is_file(), "missing flan-gpu-lab/Makefile"
+        )
+
+        for path in sorted(GPU_LAB.rglob("*")):
+            if not path.is_file():
+                continue
+            with self.subTest(path=path):
+                self.assertNotIn(
+                    path.suffix.lower(), BINARY_SUFFIXES,
+                    f"binary artifact in GPL source tree: {path}",
+                )
+                if path.suffix.lower() in {".c", ".h"}:
+                    head = "\n".join(path.read_text(encoding="utf-8").splitlines()[:4])
+                    self.assertIn(
+                        "SPDX-License-Identifier: GPL-3.0-or-later", head,
+                        f"missing SPDX GPL header: {path}",
+                    )
+
+    def test_flan_loader_gpl_tree(self) -> None:
+        """Own GPL K3 loader tree stays separate, complete, and free of binaries."""
+        self.assertTrue(LOADER.is_dir(), f"missing GPL tree: {LOADER}")
+        entries = sorted(LOADER.iterdir())
+        self.assertFalse(
+            [p.name for p in entries if p.is_symlink()],
+            "flan-loader must not contain symlinks",
+        )
+        top_files = {p.name for p in entries if p.is_file()}
+        top_dirs = {p.name for p in entries if p.is_dir()}
+        self.assertEqual(
+            top_files, set(LOADER_REQUIRED_FILES),
+            f"unexpected/missing flan-loader top-level files: {sorted(top_files)}",
+        )
+        self.assertEqual(
+            top_dirs, LOADER_TOP_DIRS,
+            f"unexpected/missing flan-loader directories: {sorted(top_dirs)}",
+        )
+        stub_dir = LOADER / "stub"
+        self.assertTrue(stub_dir.is_dir(), f"missing flan-loader/stub")
+        stub_files = {p.name for p in stub_dir.iterdir()}
+        self.assertEqual(
+            stub_files, LOADER_STUB_FILES,
+            f"unexpected/missing flan-loader/stub files: {sorted(stub_files)}",
+        )
+        for path in sorted(LOADER.rglob("*")):
+            if not path.is_file():
+                continue
+            with self.subTest(path=path):
+                self.assertFalse(path.is_symlink(), f"symlink in flan-loader: {path}")
+                self.assertNotIn(
+                    path.suffix.lower(), BINARY_SUFFIXES,
+                    f"binary artifact in GPL source tree: {path}",
+                )
+        license_path = LOADER / "LICENSE"
+        license_text = license_path.read_text(encoding="utf-8", errors="ignore")
+        self.assertIn("GNU GENERAL PUBLIC LICENSE", license_text)
+        self.assertIn("Version 3", license_text)
+        notice = (LOADER / "NOTICE.md").read_text(encoding="utf-8").lower()
+        for needle in ("gpl-3.0-or-later", "own code", "no console", "fixture-only", "k5", "handshake"):
+            self.assertIn(needle, notice, f"flan-loader/NOTICE.md must mention {needle!r}")
+        readme = (LOADER / "README.md").read_text(encoding="utf-8").lower()
+        for needle in ("k3", "stub", "k5", "handshake", "fixture-only", "no console", "hybrid build"):
+            self.assertIn(needle, readme, f"flan-loader/README.md must mention {needle!r}")
+        for dirname, expected_files in LOADER_DIR_FILES.items():
+            directory = LOADER / dirname
+            self.assertTrue(directory.is_dir(), f"missing flan-loader/{dirname}")
+            actual_files = {p.name for p in directory.iterdir()}
+            self.assertEqual(
+                actual_files, expected_files,
+                f"unexpected/missing flan-loader/{dirname} files: {sorted(actual_files)}",
+            )
+        for path in sorted(LOADER.rglob("*")):
+            if path.is_file() and path.suffix.lower() in {".c", ".h"}:
+                head = "\n".join(path.read_text(encoding="utf-8").splitlines()[:4])
+                self.assertIn(
+                    "SPDX-License-Identifier: GPL-3.0-or-later", head,
+                    f"missing SPDX GPL header: {path}",
+                )
+        k5_build = LOADER / "tools" / "build_k5_core.sh"
+        self.assertTrue(os.access(k5_build, os.X_OK), "K5 core build script is not executable")
+        k5_build_text = k5_build.read_text(encoding="utf-8")
+        for needle in ("SPDX-License-Identifier: GPL-3.0-or-later", "two_build_equal", "budget_ok", "console_blob=false"):
+            self.assertIn(needle, k5_build_text, f"K5 core build script lacks {needle!r}")
+        makefile = LOADER / "Makefile"
+        self.assertTrue(makefile.is_file(), "missing flan-loader/Makefile")
+        self.assertIn("SPDX-License-Identifier: GPL-3.0-or-later", makefile.read_text(encoding="utf-8"))
+        stub_src = (stub_dir / "k3_pic_stub.S").read_text(encoding="utf-8")
+        self.assertIn("SPDX-License-Identifier: GPL-3.0-or-later", "\n".join(stub_src.splitlines()[:4]))
+        for needle in ("rs_k3_stub", "endbr64", "mov rax, qword ptr [rdi]", "ret"):
+            self.assertIn(needle, stub_src)
+        build_script = stub_dir / "build_k3_stub.sh"
+        self.assertTrue(os.access(build_script, os.X_OK), "k3 stub build script is not executable")
+        build_text = build_script.read_text(encoding="utf-8")
+        self.assertIn("SPDX-License-Identifier: GPL-3.0-or-later", build_text)
+        self.assertIn("--target=x86_64-unknown-none-elf", build_text)
+        self.assertIn("cmp -s", build_text)
+        self.assertGreaterEqual(build_text.count("build_once"), 3)
+        hex_text = (stub_dir / "k3_stub.hex").read_text(encoding="utf-8").strip()
+        sha_text = (stub_dir / "k3_stub.sha256").read_text(encoding="utf-8").strip().split()[0]
+        import hashlib
+        self.assertEqual(hex_text, "f30f1efa488b07c3")
+        self.assertEqual(len(bytes.fromhex(hex_text)), 8)
+        self.assertEqual(hashlib.sha256(bytes.fromhex(hex_text)).hexdigest(), sha_text)
+        self.assertEqual(sha_text, "03750c8d0867089415393b36e76e438be507323e6dd3e273be1f52bff642fc9b")
 
     def test_wake_supervisor_safety_and_pins(self) -> None:
         wake_dir = BUILD / "wake"
@@ -764,6 +943,7 @@ class BuildTreeTests(unittest.TestCase):
             "jailbreak_build",
         ):
             python_files.extend(sorted((TESTS / test_dir).glob("*.py")))
+        python_files.extend(sorted((GPU_LAB / "tools").glob("*.py")))
         for path in python_files:
             with self.subTest(path=path):
                 text = path.read_text(encoding="utf-8")
@@ -782,6 +962,10 @@ class BuildTreeTests(unittest.TestCase):
             TESTS / "rs_jb_autoloader" / "run_tests.sh",
         ]
         shell_files.extend(sorted((AUTOLOADER / "tools").glob("*.sh")))
+        shell_files.extend(sorted((GPU_LAB / "tools").glob("*.sh")))
+        shell_files.append(LOADER / "stub" / "build_k3_stub.sh")
+        shell_files.append(LOADER / "tools" / "build_k5_core.sh")
+        shell_files.append(TESTS / "flan_loader" / "run_tests.sh")
         for path in shell_files:
             with self.subTest(path=path):
                 self.assertTrue(path.is_file(), f"missing shell script: {path}")
@@ -804,6 +988,9 @@ class BuildTreeTests(unittest.TestCase):
             TESTS / "rs_jb_wake" / "run_tests.sh",
             TESTS / "rs_wake_supervisor" / "run_tests.sh",
             TESTS / "rs_jb_autoloader" / "run_tests.sh",
+            TESTS / "flan_chain" / "run_tests.sh",
+            TESTS / "flan_gpu_lab" / "run_tests.sh",
+            TESTS / "flan_loader" / "run_tests.sh",
         ):
             self.assertTrue(os.access(runner, os.X_OK), f"runner is not executable: {runner}")
 

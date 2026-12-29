@@ -17,7 +17,8 @@ enum class ExplosionKind : int32_t {
 
 /* All of them, for a choice. The first name is "Off". */
 extern const char *const explosionNames[];
-ExplosionKind chosenExplosion(int32_t choice);
+int32_t explosionChoiceCount(); /* includes "Off" at 0 */
+ExplosionKind chosenExplosion(int32_t choice); /* Grenade for an invalid choice */
 
 /* Caused by the player. */
 void explodeAt(const Vec3 &position, ExplosionKind kind, float damage);

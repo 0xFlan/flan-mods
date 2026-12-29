@@ -21,6 +21,7 @@
 #include "world/secrets.hpp"
 #include "world/snow.hpp"
 #include "world/world.hpp"
+#include "player/criminal.hpp"
 #include "player/moves.hpp"
 
 #include "ol/ol.hpp"
@@ -33,7 +34,8 @@ namespace {
 
 const Feature *const switches[] = {&playerFeature, &weaponsFeature, &vehicleFeature, &worldFeature, &chaosFeature,
                                    &fitnessFeature, &movesFeature, &secretsFeature, &aimbotFeature, &recoilFeature,
-                                   &snowFeature, &playerCameraFeature, &crashCameraFeature, &frameRateFeature};
+                                   &snowFeature, &playerCameraFeature, &crashCameraFeature, &frameRateFeature,
+                                   &criminalFeature};
 
 void turnAllOff() {
     for (const Feature *const feature : switches) {
@@ -74,6 +76,7 @@ const Feature *const features[] = {
     &fitnessFeature, &itemsFeature,  &movesFeature,   &secretsFeature,
     &unlockFeature, &garageFeature, &radioFeature, &aimbotFeature, &recoilFeature, &snowFeature,
     &cameraFeature, &playerCameraFeature, &crashCameraFeature, &shakeFeature, &frameRateFeature,
+    &criminalFeature,
 };
 
 } // namespace

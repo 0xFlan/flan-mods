@@ -22,6 +22,7 @@
 #include "ol/game.hpp"
 #include "ol/log.hpp"
 #include "ol_version.hpp"
+#include "pcm_guest.hpp"
 #include "rs_browser.h"
 #include "rs_host.h"
 #include "rs_pal.h"
@@ -369,6 +370,47 @@ bool doScriptsRun() {
     return !isPauseMenuOpen();
 }
 
+uint64_t guestTicksMs(void *ctx) {
+    (void)ctx;
+    return clockMicroseconds() / 1000;
+}
+
+void guestLog(void *ctx, const char *text) {
+    (void)ctx;
+    if (text != nullptr) {
+        log(text);
+    }
+}
+
+void guestNotify(void *ctx, const char *text) {
+    (void)ctx;
+    if (text != nullptr) {
+        log(text);
+        showHelp(text);
+    }
+}
+
+void startGuest() {
+    pcm::guest::Host callbacks{};
+    callbacks.ctx = nullptr;
+    callbacks.ticks_ms = &guestTicksMs;
+    callbacks.log = &guestLog;
+    callbacks.show_notification = &guestNotify;
+    const void *block = activeHost != nullptr ? activeHost->rsPcGuest : nullptr;
+    size_t blockSize = block != nullptr ? activeHost->rsPcGuestSize : 0;
+    if (block != nullptr) {
+        if (activeHost->rsPcGuestFlags != 0 || blockSize != sizeof(pcm::guest::Block)) {
+            blockSize = 0; /* fail closed without dereferencing the block */
+        } else if (activeHost->rsPcGuestCount !=
+                   static_cast<const pcm::guest::Block *>(block)->image_count) {
+            blockSize = 0;
+        }
+    }
+    if (!pcm::guest::init(&callbacks, static_cast<const pcm::guest::Block *>(block), blockSize)) {
+        log("[pcm] guest init failed");
+    }
+}
+
 } // namespace
 
 const Host *host() {
@@ -438,6 +480,7 @@ void startCore(const Host *host) {
         rs_host_set_build(host->gameVersion);
     }
     rs_host_set_mods(static_cast<const RsModsBlock *>(host->rsMods), host->rsHostFlags);
+    startGuest();
     rsBrowserReset();
     fitOffsets(config.theme);
     resetView();
@@ -480,7 +523,9 @@ void ol_core_tick() {
     const Gate::Pass pass = tickGate.enter();
     if (pass && hasFrameAdvanced()) {
         runFrame();
-        rs_host_tick(clockMicroseconds() / 1000);
+        const uint64_t nowMs = clockMicroseconds() / 1000;
+        rs_host_tick(nowMs);
+        pcm::guest::tick(nowMs);
     }
 }
 

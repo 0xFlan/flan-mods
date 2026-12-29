@@ -36,7 +36,9 @@ MENU_SRC      := $(filter-out menu/tests/% menu/main.cpp,$(call find,menu,*.cpp)
 RS_ROOT      ?= ../..
 RS_CORE_SRC  := $(wildcard $(RS_ROOT)/host/rs/*.cpp)
 RS_MENU_SRC  := $(wildcard $(RS_ROOT)/menu/console/*.cpp)
-RS_HEADERS   := $(wildcard $(RS_ROOT)/host/rs/*.h $(RS_ROOT)/host/rs/*.hpp $(RS_ROOT)/menu/console/*.hpp)
+PCM_GUEST_SRC := $(wildcard $(RS_ROOT)/pcm/guest/*.cpp)
+RS_HEADERS   := $(wildcard $(RS_ROOT)/host/rs/*.h $(RS_ROOT)/host/rs/*.hpp $(RS_ROOT)/menu/console/*.hpp \
+                $(RS_ROOT)/pcm/guest/*.hpp)
 HEADERS       := $(call find,base menu,*.hpp) $(RS_HEADERS)
 IDS_HDR       := $(GENERATED)/ol_ids.hpp
 VERSION_HDR   := $(GENERATED)/ol_version.hpp
@@ -45,7 +47,8 @@ GENERATED_HDR := $(IDS_HDR) $(VERSION_HDR) $(BUILD_HDR)
 
 # Menu code sees the public headers only.
 PUBLIC_INC  := -Ibase/include -I$(GENERATED) -iquote menu -iquote menu/pages \
-               -I$(RS_ROOT)/sdk/include -I$(RS_ROOT)/host/rs -iquote $(RS_ROOT)/menu/console
+               -I$(RS_ROOT)/sdk/include -I$(RS_ROOT)/host/rs -iquote $(RS_ROOT)/menu/console \
+               -I$(RS_ROOT)/pcm/guest
 PRIVATE_INC := -Ibase/core/include
 # The long lists of the menu have the game's names in them, which are hashed while compiling.
 LANGUAGE    := -std=c++20 -fconstexpr-steps=8000000
@@ -99,7 +102,7 @@ endef
 FORCE:
 
 OBJ := $(patsubst %.cpp,$(BUILD)/core/%.o,$(CORE_SRC) $(MENU_SRC)) \
-       $(patsubst $(RS_ROOT)/%.cpp,$(BUILD)/core/rs/%.o,$(RS_CORE_SRC) $(RS_MENU_SRC))
+       $(patsubst $(RS_ROOT)/%.cpp,$(BUILD)/core/rs/%.o,$(RS_CORE_SRC) $(RS_MENU_SRC) $(PCM_GUEST_SRC))
 
 $(BUILD)/core/base/%.o: base/%.cpp | $(GENERATED_HDR)
 	@mkdir -p $(dir $@)
@@ -200,9 +203,9 @@ $(BUILD)/tests/$(1): $(2) $(HEADERS) $(IDS_HDR) $(VERSION_HDR) $(BUILD)/tests/$(
 	$$(Q)$(CXX_TEST) $(TEST_FLAGS) $(3) $(2) -o $$@
 endef
 
-$(eval $(call TEST_BINARY,base,$(TEST_CORE) $(RS_CORE_SRC) $(SUPPORT) base/tests/support/menu.cpp \
+$(eval $(call TEST_BINARY,base,$(TEST_CORE) $(PCM_GUEST_SRC) $(RS_CORE_SRC) $(SUPPORT) base/tests/support/menu.cpp \
     $(wildcard base/tests/core/*.cpp),-DOL_BASE_TEST))
-$(eval $(call TEST_BINARY,menu,$(TEST_CORE) $(SUPPORT) $(MENU_SRC) $(RS_CORE_SRC) $(RS_MENU_SRC) \
+$(eval $(call TEST_BINARY,menu,$(TEST_CORE) $(PCM_GUEST_SRC) $(SUPPORT) $(MENU_SRC) $(RS_CORE_SRC) $(RS_MENU_SRC) \
     $(call find,menu/tests,*.cpp),))
 $(eval $(call TEST_BINARY,loader,$(addprefix base/loader/src/,verify.cpp stub.cpp builds.cpp relocations.cpp song.cpp \
     mp3_decoder.cpp flac_decoder.cpp vorbis_decoder.cpp music_player.cpp code_hooks.cpp) base/core/src/text.cpp \

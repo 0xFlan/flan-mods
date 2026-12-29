@@ -195,14 +195,14 @@ async function main() {
     throw new Error(`Offsets do not match firmware ${FW_VERSION}`);
   }
   if (OFFSETS.calibrated === false) {
-    logger.info(`offsets: placeholder values for ${FW_VERSION}`);
+    logger.debug(`offsets: placeholder values for ${FW_VERSION}`);
   }
   await load_script(`src/firmware/calibration/${FW_VERSION}.js`);
   if (typeof GEOMETRY === 'undefined' || GEOMETRY.firmware !== FW_VERSION) {
     throw new Error(`Calibration does not match firmware ${FW_VERSION}`);
   }
   if (!GEOMETRY.calibrated) {
-    logger.info(`geometry: placeholder values for ${FW_VERSION}`);
+    logger.debug(`geometry: placeholder values for ${FW_VERSION}`);
   }
   await load_script('src/firmware/impl.js');
   await load_script('src/webkit/arw.js');
@@ -236,11 +236,12 @@ async function main() {
   }
 
   show_success();
-  logger.info(`pid = ${result.verdict}`);
+  logger.debug(`pid = ${result.verdict}`);
 
   RS_STAGE = 'handoff';
   logger.info('');
-  logger.info('=== Jailbreak complete — handing off to Payload Manager (autoload.elf) ===');
+  logger.ok('=== Jailbreak complete — opening Payload Manager (autoload.elf) ===');
+  logger.info('Next restart: tap the ELNA00001 offline cold-boot tile to run the El Nino baseline again.');
 
   const outcome = await RSHandoff.completeHandoff({
     search: window.location.search,
@@ -292,14 +293,16 @@ function set_status(text) {
   } catch (ignore) {}
 }
 
-// Shown once when the chain succeeds: a success banner at the bottom (the green
-// twin of the red restart banner) telling the user the jailbreak is done.
+// Shown once when the chain succeeds: a green banner telling the user the El Nino
+// interim baseline is opening Payload Manager and how the offline tile works.
 function show_success() {
   try {
     const el = document.getElementById('success-banner');
     if (el) {
       el.innerHTML =
-        '\uD83C\uDFC4 <strong>Jailbreak complete!</strong> ElNino rode the wave all the way in &mdash; your PS5 is yours now. Go have some fun. \uD83E\uDD19';
+        '<strong>Jailbreak complete — opening Payload Manager.</strong> ' +
+        'The El Nino 14.42 interim baseline is handing off to the local autoloader (autoload.elf). ' +
+        'After a restart, tap the ELNA00001 offline cold-boot tile to run this baseline again.';
       el.hidden = false;
     }
     set_status('Jailbroken');

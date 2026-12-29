@@ -4,6 +4,7 @@ import re
 
 # Package header and manifest constants.
 FORMAT = "rs-pcmod/1"
+PLAN_FORMAT = "rs-pcmod-plan/1"
 COMPAT_FORMAT = "rs-pcmod-compat/1"
 MAGIC = b"RSPCMOD1"
 VERSION = 1
@@ -27,6 +28,8 @@ MAX_KEY_BYTES = 255
 MAX_NAME_BYTES = 255
 MAX_INPUT_FILES = 100_000
 MAX_PE_FILE_BYTES = 512 * 1024 ** 2
+MAX_PLAN_CANDIDATES = 64
+GAME_PAGE_SIZE = 16384
 
 # Fixed JSON limits stated with the manifest rules.
 MAX_GROUP_BYTES = 64

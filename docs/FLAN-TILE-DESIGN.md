@@ -1,8 +1,10 @@
 # Flan's Jailbreak — original offline tile and installer design
 
-Date: 2026-12-28. Status: **design only**. No code, build, install, or console
-test exists for this design yet. Everything in §12 (console gates) is
-unverified until it is run and recorded.
+Date: 2026-12-28 (status updated 2026-12-29). Status: **design only**. No tile
+code, build, install, or console test exists for this design yet. The Flanito
+custom-hybrid UI currently exists only on the entry-only C0.1 bundle
+(`chains/flan-1442/entry/c0.1/index.html`), not on an offline tile. Everything
+in §12 (console gates) is unverified until it is run and recorded.
 
 This design covers the **tile, installer, page cache, verification, update,
 rollback, and boot handoff**. It does not make the exploit chain original. The
@@ -82,7 +84,7 @@ must be proven in Gate F1.
 | `/` or `/index.html` | Yes (master page, `manifest="/cache.appcache"`) | Our own installer page. Not copied from the old installer UI. |
 | `/cache.appcache` | Yes (manifest) | Complete cache list. All app files, the pointer page, and the `__complete__` marker; control routes are in `NETWORK:`. |
 | `/app/index.html` | Yes | Stable cached pointer page. Fetches `/app/<version>/__complete__`, checks exact version, then replaces location with `/app/<version>/index.html`. |
-| `/app/<version>/index.html` | Yes | Cached entry page. Transition: the current wrapper page or a Flan-branded shell that loads it. Later: our own page/chain. |
+| `/app/<version>/index.html` | Yes | Cached entry page. Transition: the current wrapper page or a Flan-branded shell that loads it. Later: our own Flanito page/chain (the current Flanito C0.1 entry page is entry-only, not a full chain). |
 | `/app/<version>/__complete__` | Yes, listed **last** in the manifest | Plain-text marker whose exact content is the version string. |
 | `/install` | No (`NETWORK:`) | POST-only state change: install/update the app, write success markers, stop server. |
 | `/exit` | No | POST-only cleanup. Allowed on unsupported firmware so the installer can stop. |

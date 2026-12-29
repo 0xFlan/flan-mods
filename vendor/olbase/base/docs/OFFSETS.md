@@ -52,7 +52,9 @@ there, and items that list it in `needs` are greyed out. The base files must all
 5. Load it on the console. The log shows whether the natives and the controller import are where the
    file says. Nothing is written to the game unless they are.
 
-`PPSA01547` and `PPSA38500` have identical code in 01.003.001, so one file serves both. For 01.002.001
-only `PPSA38500` was seen. `PPSA01547` is listed there too, because the loader checks the code before it
-changes anything. If two titles ever differ within one version, they need separate files, which the
-generator does not support yet.
+`PPSA01547` and `PPSA38500` have identical code in 01.003.001, so one file serves both. `PPSA29660`
+(Japan) is listed on the same files because community PS5 tables show the same addresses. For 01.002.001
+only `PPSA38500` was seen; `PPSA01547` and `PPSA29660` are listed there too, because the loader checks
+the code before it changes anything. Only `PPSA01547` 01.003.001 has been tested on a console here. If
+two titles ever differ within one version, they need separate files, which the generator does not
+support yet.

@@ -1,0 +1,12 @@
+{
+  "schema": "rs-t3-gc-abi/1",
+  "gc_abi_id": "t3-fixture-1",
+  "vmid": 7,
+  "pm4_opcode": 4660,
+  "pm4_max_dwords": 16,
+  "verified": true,
+  "verified_14_42": true,
+  "fixtureOnly": true,
+  "provenance": "FIXTURE ONLY [U] - host-model values, not a true-14.42 console gc_abi record",
+  "note": "This is a host test fixture only. tools/gen_gc_abi_header.py refuses it for a hardware build."
+}

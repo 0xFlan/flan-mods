@@ -85,7 +85,7 @@ class CliTests(unittest.TestCase):
     def test_help_lists_commands(self) -> None:
         proc = run_cli(["--help"])
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        for word in ("inspect", "convert", "verify", "report"):
+        for word in ("inspect", "convert", "verify", "report", "plan"):
             self.assertIn(word, proc.stdout)
 
     def test_usage_errors_exit_1(self) -> None:
@@ -96,6 +96,7 @@ class CliTests(unittest.TestCase):
             ["inspect"],
             ["verify"],
             ["report"],
+            ["plan"],
         ]
         for args in cases:
             with self.subTest(args=args):

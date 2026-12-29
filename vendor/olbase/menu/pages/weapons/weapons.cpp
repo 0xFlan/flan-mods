@@ -11,22 +11,30 @@ constexpr int32_t thrownAmount = 25;
 bool endlessAmmo;
 bool neverReloads;
 int32_t explosion; /* the first one is "Off" */
+uint32_t lastBlastFrame;
+bool hasBlasted;
 
 EntitySwitch ammo(endlessAmmo, [](const Entity &entity, bool on) { menu::natives::pedInfiniteAmmo.call(entity, on); });
 EntitySwitch clip(neverReloads, [](const Entity &entity, bool on) { menu::natives::pedInfiniteClip.call(entity, on); });
 
-/* An explosion where the camera looks, with each shot that is aimed. */
+/* An explosion where the camera looks, with each shot that is aimed.
+ * The game tells us when the player really shoots, so automatic guns keep it going too.
+ * A gap between blasts keeps a fast gun from flooding the game with explosions. */
 void explodeAim() {
     constexpr float reach = 300.0F;
-    constexpr float nearest = 6.0F; /* so that the player is not in it */
-    const Input &pad = padInput();
-    if (explosion == 0 || isMenuOpen() || !pad.isHeld(buttons::l2) || !pad.isPressed(buttons::r2) || currentVehicle()) {
+    constexpr float nearest = 8.0F; /* metres from the player, more than a blast reaches */
+    constexpr uint32_t gapFrames = 5; /* about 0.08 s at 60 frames per second */
+    if (explosion <= 0 || explosion >= explosionChoiceCount() || isMenuOpen() || currentVehicle() ||
+        (hasBlasted && frameNumber() - lastBlastFrame < gapFrames) || !isPlayerShooting()) {
         return;
     }
     RayEnd end;
-    if (cameraRay(reach, end) && end.hit && Player::current().distanceTo(end.position) > nearest) {
-        explodeAt(end.position, chosenExplosion(explosion), 1.0F);
+    if (!cameraRay(reach, end) || !end.hit || Player::current().distanceTo(end.position) <= nearest) {
+        return;
     }
+    hasBlasted = true;
+    lastBlastFrame = frameNumber();
+    explodeByNobodyAt(end.position, chosenExplosion(explosion), 1.0F);
 }
 
 void frame() {
@@ -176,8 +184,8 @@ constexpr Item items[] = {
     Section("Extras"),
     Choice("Explosive shots", explosion, explosionNames)
         .icon(icons::bomb)
-        .about("Hold L2 and press R2 on foot.")
-        .needs(needs<natives::pedExplosion, cameraRayNeeds>),
+        .about("Explodes where you aim while you shoot on foot. Also with automatic guns.")
+        .needs(needs<natives::explosion, menu::natives::pedShooting, cameraRayNeeds>),
 };
 
 } // namespace

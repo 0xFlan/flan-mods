@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://retail-stack.local/schemas/rs-stage-run.schema.json",
+  "title": "rs-stage-run/1",
+  "description": "One gate run row (JSONL). Failures and stops are rows too and are never deleted. One gate per fresh boot; duplicate boot_counter rows are rejected by load_log_rows/summary. Gate enums are schema-synced to rs-gate-registry.json. append-run --artifact-map <json> binds hashes.* to files and verifies SHA-256; --verify-files checks the raw log hash.",
+  "type": "object",
+  "format": "rs-stage-run/1",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "run_id",
+    "label",
+    "mode",
+    "result",
+    "start_utc",
+    "recorded_utc",
+    "notes",
+    "lane",
+    "gate",
+    "stage",
+    "boot_counter",
+    "approval_sha256",
+    "preresult_record_id",
+    "hashes",
+    "scope",
+    "checks",
+    "restore",
+    "health",
+    "timings_ms",
+    "raw_log_path",
+    "raw_log_sha256",
+    "operator"
+  ],
+  "properties": {
+    "schema": {"const": "rs-stage-run/1"},
+    "run_id": {"type": "string", "minLength": 1},
+    "label": {"type": "string", "minLength": 1},
+    "mode": {"type": "string", "minLength": 1},
+    "result": {"type": "string", "enum": ["PASS", "FAIL", "STOP"]},
+    "start_utc": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$"},
+    "recorded_utc": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$"},
+    "notes": {"type": "string"},
+    "lane": {"type": "string", "enum": ["entry-bridge", "kernel-loader", "delivery", "restmode"]},
+    "gate": {"type": "string", "enum": ["C0.1", "G1", "B2a", "B2b", "B2c", "B2d", "B2e", "G2b", "G2", "T3", "K1a", "K2", "K1b", "PK3", "K3", "K4", "K4b", "K5", "C-K1a", "C-K2", "C-K1b", "C-PK3", "C-K3", "C-K4", "C-K4b", "K5-lab", "F0", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "RM-0", "RM-1", "RM-2", "D1", "D2", "D3", "D4", "D5", "D6", "D7"]},
+    "stage": {"type": "string", "description": "must equal gate"},
+    "boot_counter": {"type": "integer", "minimum": 1},
+    "approval_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "preresult_record_id": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["boot_id", "run_sha256", "nonce", "offsets_id", "offsets_sha256"],
+      "properties": {
+        "boot_id": {"type": "string", "minLength": 1, "description": "observed boot id; for gate C0.1 without observed boot_id use n/a-c0.1-boot-id-not-applicable"},
+        "run_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "nonce": {"type": "string", "minLength": 1, "description": "observed nonce; for gate C0.1 without observed nonce use n/a-c0.1-nonce-not-applicable"},
+        "offsets_id": {"type": "string", "minLength": 1},
+        "offsets_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "hashes": {
+      "type": "object",
+      "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "arw": {"type": "boolean"},
+        "r3": {"type": "boolean"},
+        "gpu": {"type": "boolean"},
+        "kernel": {"type": "boolean"},
+        "loader": {"type": "boolean"},
+        "restmode": {"type": "boolean"}
+      }
+    },
+    "checks": {"type": "object", "minProperties": 1, "additionalProperties": {"type": "boolean"}},
+    "restore": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["objects", "readback_ok", "errors"],
+      "properties": {
+        "objects": {"type": ["object", "array"]},
+        "readback_ok": {"type": "boolean"},
+        "errors": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["post_ok", "panic", "reboot", "storage_repair", "black_screen", "hang"],
+      "properties": {
+        "post_ok": {"type": "boolean"},
+        "panic": {"type": "boolean"},
+        "reboot": {"type": "boolean"},
+        "storage_repair": {"type": "boolean"},
+        "black_screen": {"type": "boolean"},
+        "hang": {"type": "boolean"}
+      }
+    },
+    "timings_ms": {
+      "type": "object",
+      "required": ["total_ms"],
+      "additionalProperties": {"type": ["number", "null"], "minimum": 0}
+    },
+    "raw_log_path": {"type": "string", "minLength": 1},
+    "raw_log_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "operator": {"type": "string", "minLength": 1}
+  },
+  "x-invariants": [
+    "result=PASS requires restore.readback_ok=true, restore.errors=[], health.post_ok=true, no bad health flag, and all checks true",
+    "preresult offsets id/hash must match approval pinned anchors when the gate requires offsets",
+    "append-run --verify-files checks raw_log_sha256 against the file at raw_log_path",
+    "append-run --artifact-map <json> maps every required gate hash key to a file, checks existence and SHA-256; missing/unknown keys or mismatches reject",
+    "C0.1 preresult boot_id/nonce use explicit n/a-c0.1-boot-id-not-applicable and n/a-c0.1-nonce-not-applicable tokens unless observed values exist; synthetic observed-looking ids are forbidden",
+    "one gate per fresh boot: summary rejects duplicate boot_counter rows"
+  ]
+}

@@ -94,7 +94,7 @@ def _is_installer(base: str, ext: str) -> bool:
     return low in _INSTALLER_NAMES or ext in _INSTALLER_EXTS
 
 
-def _classify_role(rel: str, base: str, ext: str) -> str:
+def classify_role(rel: str, base: str, ext: str) -> str:
     """Classify a non-module packed file per contract section 5.1."""
 
     low_path = rel.lower()
@@ -114,6 +114,9 @@ def _classify_role(rel: str, base: str, ext: str) -> str:
         return "plugin"
     return "data"
 
+
+# Backwards-compatible internal alias used by scan_mod_dir.
+_classify_role = classify_role
 
 def scan_mod_dir(mod_dir: str | Path) -> ScanResult:
     """Scan a mod directory without reading file contents or following links."""

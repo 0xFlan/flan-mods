@@ -382,6 +382,35 @@ void testEndToEnd() {
     CHECK_INT(memory.allocate_calls, 1);
     CHECK_INT(memory.write_calls, 1);
     CHECK_INT(memory.protect_calls, 1);
+    const std::vector<uint8_t> resultBlock = rs::buildPcModsResultBlock(plan, result);
+    CHECK(!resultBlock.empty());
+    const auto *resultHeader = reinterpret_cast<const RsPcModsBlock *>(resultBlock.data());
+    if (!resultBlock.empty()) {
+        CHECK(rs_pcmods_result_valid(resultHeader, static_cast<uint32_t>(resultBlock.size())));
+        const RsPcModsRecord *resultRec = rs_pcmods_record(resultHeader, 0);
+        CHECK(resultRec != nullptr);
+        if (resultRec) {
+            CHECK_INT(resultRec->state, RS_PCMODS_STATE_INSTALLED);
+            CHECK_INT(resultRec->image_count, 1);
+            CHECK_STR(rs_pcmods_string(resultHeader, resultRec->reason_off), "");
+        }
+    }
+    CHECK(!rs_pcmods_result_valid(reinterpret_cast<const RsPcModsBlock *>(blockBytes.data()),
+                                  static_cast<uint32_t>(blockBytes.size())));
+    {
+        std::vector<uint8_t> badPlan = blockBytes;
+        badPlan[RS_PCMODS_RECORDS_OFF + 16] = static_cast<uint8_t>(RS_PCMODS_STATE_INSTALLED);
+        CHECK(!rs_pcmods_valid(reinterpret_cast<const RsPcModsBlock *>(badPlan.data()),
+                               static_cast<uint32_t>(badPlan.size())));
+    }
+    if (!resultBlock.empty()) {
+        std::vector<uint8_t> badResult = resultBlock;
+        badResult[RS_PCMODS_RECORDS_OFF + 16] = static_cast<uint8_t>(RS_PCMODS_STATE_READY);
+        CHECK(!rs_pcmods_valid(reinterpret_cast<const RsPcModsBlock *>(badResult.data()),
+                               static_cast<uint32_t>(badResult.size())));
+        CHECK(!rs_pcmods_result_valid(reinterpret_cast<const RsPcModsBlock *>(badResult.data()),
+                                      static_cast<uint32_t>(badResult.size())));
+    }
     if (block.image_count != 1) {
         return;
     }
@@ -507,6 +536,28 @@ void testFailedAllocationCountsAgainstCap() {
     CHECK_INT(state.allocate_calls, 1); /* second package skipped: cap is full */
     CHECK_INT(state.write_calls, 1);    /* the first package failed at write */
     CHECK_INT(state.protect_calls, 0);
+    CHECK_INT(result.outcomes.size(), 2);
+    if (result.outcomes.size() == 2) {
+        CHECK_INT(result.outcomes[0].state, rs::PcModInstallOutcomeFailed);
+        CHECK(result.outcomes[0].reason.find("write") != std::string::npos);
+        CHECK_INT(result.outcomes[1].state, rs::PcModInstallOutcomeFailed);
+        CHECK(result.outcomes[1].reason.find("cap") != std::string::npos);
+    }
+    const std::vector<uint8_t> resultBlock = rs::buildPcModsResultBlock(plan, result);
+    CHECK(!resultBlock.empty());
+    if (!resultBlock.empty()) {
+        const auto *header = reinterpret_cast<const RsPcModsBlock *>(resultBlock.data());
+        CHECK(rs_pcmods_result_valid(header, static_cast<uint32_t>(resultBlock.size())));
+        const RsPcModsRecord *r0 = rs_pcmods_record(header, 0);
+        const RsPcModsRecord *r1 = rs_pcmods_record(header, 1);
+        CHECK(r0 != nullptr && r1 != nullptr);
+        if (r0 && r1) {
+            CHECK_INT(r0->state, RS_PCMODS_STATE_INSTALL_FAILED);
+            CHECK_INT(r1->state, RS_PCMODS_STATE_INSTALL_FAILED);
+            CHECK(rs_pcmods_string(header, r0->reason_off)[0] != '\0');
+            CHECK(rs_pcmods_string(header, r1->reason_off)[0] != '\0');
+        }
+    }
 }
 
 void testDirtyRoomStopsInstaller() {
@@ -534,6 +585,96 @@ void testDirtyRoomStopsInstaller() {
     CHECK_INT(state.allocate_calls, 1); /* no second allocation after dirty room */
     CHECK_INT(state.write_calls, 0);
     CHECK_INT(state.protect_calls, 0);
+    CHECK_INT(result.outcomes.size(), 2);
+    if (!result.outcomes.empty()) {
+        CHECK_INT(result.outcomes[0].state, rs::PcModInstallOutcomeFailed);
+        CHECK(result.outcomes[0].reason.find("not clean") != std::string::npos);
+    }
+}
+
+void testResultBlockKeepsBlockedStateAndFailsClosed() {
+    rs::PcModPlan plan = makeFakePlan(kPage, {"blocked", "ready"});
+    plan.mods[0].state = RS_PCMODS_STATE_NEEDS_VISE;
+    plan.mods[0].reason = "needs VISE/Luau";
+    rs::PcModInstallResult result;
+    result.outcomes.resize(2);
+    const std::vector<uint8_t> bytes = rs::buildPcModsResultBlock(plan, result);
+    CHECK(!bytes.empty());
+    if (!bytes.empty()) {
+        const auto *header = reinterpret_cast<const RsPcModsBlock *>(bytes.data());
+        CHECK(rs_pcmods_result_valid(header, static_cast<uint32_t>(bytes.size())));
+        const RsPcModsRecord *r0 = rs_pcmods_record(header, 0);
+        const RsPcModsRecord *r1 = rs_pcmods_record(header, 1);
+        CHECK(r0 != nullptr && r1 != nullptr);
+        if (r0 && r1) {
+            CHECK_INT(r0->state, RS_PCMODS_STATE_NEEDS_VISE);
+            CHECK_STR(rs_pcmods_string(header, r0->reason_off), "needs VISE/Luau");
+            CHECK_INT(r1->state, RS_PCMODS_STATE_INSTALL_FAILED);
+            CHECK_STR(rs_pcmods_string(header, r1->reason_off), "install result missing");
+        }
+    }
+    rs::PcModInstallResult missing;
+    CHECK(rs::buildPcModsResultBlock(plan, missing).empty());
+}
+
+void testResultBlockEmptySafeModeAndBounds() {
+    {
+        rs::PcModPlan plan;
+        rs::PcModInstallResult result;
+        const std::vector<uint8_t> block = rs::buildPcModsResultBlock(plan, result);
+        CHECK(!block.empty());
+        if (!block.empty()) {
+            const auto *header = reinterpret_cast<const RsPcModsBlock *>(block.data());
+            CHECK(rs_pcmods_result_valid(header, static_cast<uint32_t>(block.size())));
+            CHECK_INT(header->mod_count, 0);
+            CHECK((header->flags & RS_PCMODS_FLAG_INSTALL_RESULT) != 0u);
+        }
+    }
+    {
+        rs::PcModPlan plan = makeFakePlan(kPage, {"blocked"});
+        plan.safe_mode = true;
+        plan.mods[0].state = RS_PCMODS_STATE_SAFE_MODE;
+        plan.mods[0].reason = "safe mode";
+        rs::PcModInstallResult result;
+        result.outcomes.resize(1);
+        const std::vector<uint8_t> block = rs::buildPcModsResultBlock(plan, result);
+        CHECK(!block.empty());
+        if (!block.empty()) {
+            const auto *header = reinterpret_cast<const RsPcModsBlock *>(block.data());
+            CHECK(rs_pcmods_result_valid(header, static_cast<uint32_t>(block.size())));
+            CHECK((header->flags & RS_PCMODS_FLAG_SAFE_MODE) != 0u);
+            const RsPcModsRecord *rec = rs_pcmods_record(header, 0);
+            CHECK(rec != nullptr);
+            if (rec) {
+                CHECK_INT(rec->state, RS_PCMODS_STATE_SAFE_MODE);
+                CHECK_STR(rs_pcmods_string(header, rec->reason_off), "safe mode");
+            }
+        }
+    }
+    {
+        rs::PcModPlan plan = makeFakePlan(kPage, {"longreason"});
+        rs::PcModInstallResult result;
+        result.outcomes.resize(1);
+        result.outcomes[0].state = rs::PcModInstallOutcomeFailed;
+        std::string euros;
+        for (int i = 0; i < 60; i++) {
+            euros += "\xE2\x82\xAC";
+        }
+        result.outcomes[0].reason = euros;
+        const std::vector<uint8_t> block = rs::buildPcModsResultBlock(plan, result);
+        CHECK(!block.empty());
+        if (!block.empty()) {
+            const auto *header = reinterpret_cast<const RsPcModsBlock *>(block.data());
+            CHECK(rs_pcmods_result_valid(header, static_cast<uint32_t>(block.size())));
+            const RsPcModsRecord *rec = rs_pcmods_record(header, 0);
+            CHECK(rec != nullptr);
+            if (rec) {
+                const std::string got(rs_pcmods_string(header, rec->reason_off));
+                CHECK(got.size() <= RS_PCMODS_MAX_REASON_BYTES);
+                CHECK_STR(got.c_str(), euros.substr(0, 159).c_str());
+            }
+        }
+    }
 }
 
 } // namespace
@@ -552,6 +693,8 @@ int main(int argc, char **argv) {
     testEndToEnd();
     testFailedAllocationCountsAgainstCap();
     testDirtyRoomStopsInstaller();
+    testResultBlockKeepsBlockedStateAndFailsClosed();
+    testResultBlockEmptySafeModeAndBounds();
 
     std::printf("pcmod install end-to-end tests: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;

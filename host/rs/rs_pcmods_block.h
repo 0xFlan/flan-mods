@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * RetailStack PC-mod plan block (rs-pcmods-plan/1 summary).
+ * RetailStack PC-mod summary block (rs-pcmods-plan/1).
  *
  * The loader reads and checks installed rs-pcmod/1 package metadata in its
- * own process and copies one plain-old-data block into the mapped core
- * region.  The core validates every offset and range again and only reads it.
+ * own process.  Before install the block carries plan states.  After image
+ * install the loader rebuilds the same block with
+ * RS_PCMODS_FLAG_INSTALL_RESULT and the real per-mod result: INSTALLED,
+ * INSTALL_FAILED, or a plan-blocked state.  A result block must not contain
+ * READY.  The core validates every offset and range again and only reads it.
  *
  * No pointers, little-endian, fixed-size records.  All offsets are byte
  * offsets from the start of the block.  Strings are NUL-terminated UTF-8.
@@ -27,7 +30,8 @@
 #define RS_PCMODS_FLAG_SAFE_MODE    1u
 #define RS_PCMODS_FLAG_RAW_FILES    2u
 #define RS_PCMODS_FLAG_PLAN_COMPLETE 4u
-#define RS_PCMODS_FLAG_MASK         7u
+#define RS_PCMODS_FLAG_INSTALL_RESULT 8u
+#define RS_PCMODS_FLAG_MASK         15u
 
 #define RS_PCMODS_RECORDS_OFF       24u
 #define RS_PCMODS_RECORD_SIZE       64u
@@ -51,7 +55,9 @@ enum RsPcModsState {
     RS_PCMODS_STATE_NOT_LOADABLE = 8,
     RS_PCMODS_STATE_NO_IMAGE = 9,
     RS_PCMODS_STATE_MALFORMED = 10,
-    RS_PCMODS_STATE_MAX = RS_PCMODS_STATE_MALFORMED
+    RS_PCMODS_STATE_INSTALLED = 11,
+    RS_PCMODS_STATE_INSTALL_FAILED = 12,
+    RS_PCMODS_STATE_MAX = RS_PCMODS_STATE_INSTALL_FAILED
 };
 
 #ifdef __cplusplus
@@ -146,11 +152,20 @@ static inline int rs_pcmods_valid(const RsPcModsBlock *block, uint32_t size) {
         block->total_bytes > RS_PCMODS_BLOCK_MAX_BYTES || block->mod_count > RS_PCMODS_MAX) {
         return 0;
     }
+    const int isResult = (block->flags & RS_PCMODS_FLAG_INSTALL_RESULT) != 0u;
     for (uint32_t i = 0; i < block->mod_count; i++) {
         const RsPcModsRecord *rec = rs_pcmods_record(block, i);
         if (!rec || rec->state > RS_PCMODS_STATE_MAX || rec->flags != 0u ||
             rec->image_count > RS_PCMODS_MAX_IMAGES || rec->reserved0 != 0u ||
             rec->reserved1 != 0u || rec->reserved2 != 0u || rec->reserved3 != 0u) {
+            return 0;
+        }
+        /* Install states belong only to a result block, and a result block
+         * must not carry a plan-ready state. */
+        if (rec->state >= RS_PCMODS_STATE_INSTALLED && !isResult) {
+            return 0;
+        }
+        if (rec->state == RS_PCMODS_STATE_READY && isResult) {
             return 0;
         }
         if (!rs_pcmods_string_ok(block, rec->id_off, RS_PCMODS_MAX_ID_BYTES, 1) ||
@@ -161,6 +176,12 @@ static inline int rs_pcmods_valid(const RsPcModsBlock *block, uint32_t size) {
         }
     }
     return 1;
+}
+
+/* Validates a block that the loader rebuilt after install.  It must carry
+ * RS_PCMODS_FLAG_INSTALL_RESULT and must not show any mod as plan-ready. */
+static inline int rs_pcmods_result_valid(const RsPcModsBlock *block, uint32_t size) {
+    return rs_pcmods_valid(block, size) && (block->flags & RS_PCMODS_FLAG_INSTALL_RESULT) != 0u;
 }
 
 #ifdef __cplusplus

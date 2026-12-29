@@ -1,8 +1,11 @@
 /*
  * RetailStack (RS) PC Mods page.
  *
- * Reads only the loader-built RsPcModsBlock through Host. No file I/O, no
- * allocation, no raw game memory and no new host calls.
+ * Reads only the loader-built RsPcModsBlock through Host. After install, the
+ * loader rebuilds the block with real install states and
+ * RS_PCMODS_FLAG_INSTALL_RESULT. The page rejects a plan-only block and never
+ * shows READY. No file I/O, no allocation, no raw game memory and no new host
+ * calls.
  */
 #include "rs_pcmods_page.hpp"
 
@@ -15,9 +18,8 @@ using namespace ol;
 
 namespace {
 
-constexpr uint32_t kMaxMods = RS_PCMODS_MAX;
 constexpr uint32_t kSummaryRows = 5u;
-constexpr uint32_t kMaxItems = kSummaryRows + kMaxMods + 2u;
+constexpr uint32_t kMaxItems = kSummaryRows + RS_PCMODS_MAX + 2u;
 
 Item page_items[kMaxItems];
 const RsPcModsBlock *page_block = nullptr;
@@ -51,7 +53,7 @@ bool readBlock(const Host *host, const RsPcModsBlock *&block, uint32_t &count, u
     }
     const auto *candidate = static_cast<const RsPcModsBlock *>(host->rsPcMods);
     const uint32_t size = static_cast<uint32_t>(host->rsPcModsSize);
-    if (!rs_pcmods_valid(candidate, size) || candidate->mod_count != host->rsPcModsCount) {
+    if (!rs_pcmods_result_valid(candidate, size) || candidate->mod_count != host->rsPcModsCount) {
         return false;
     }
     block = candidate;
@@ -63,27 +65,31 @@ bool readBlock(const Host *host, const RsPcModsBlock *&block, uint32_t &count, u
 const char *stateText(uint32_t state) {
     switch (state) {
     case RS_PCMODS_STATE_READY:
-        return "planned - not launched yet";
+        return "install status unavailable";
     case RS_PCMODS_STATE_OFF:
-        return "off";
+        return "not installed - off";
     case RS_PCMODS_STATE_SAFE_MODE:
-        return "skipped - safe mode";
+        return "not installed - safe mode";
     case RS_PCMODS_STATE_NOT_IN_LOADOUT:
-        return "not in loadout";
+        return "not installed - not in loadout";
     case RS_PCMODS_STATE_VEHICLE_PACK_UNSUPPORTED:
-        return "vehicle pack not supported";
+        return "not installed - vehicle pack not supported";
     case RS_PCMODS_STATE_NEEDS_VISE:
-        return "needs VISE";
+        return "not installed - needs VISE";
     case RS_PCMODS_STATE_IMPORT_UNSUPPORTED:
-        return "needs unsupported import";
+        return "not installed - needs unsupported import";
     case RS_PCMODS_STATE_OVER_MEMORY:
-        return "over memory limit";
+        return "not installed - over memory limit";
     case RS_PCMODS_STATE_NOT_LOADABLE:
-        return "not loadable";
+        return "not installed - not loadable";
     case RS_PCMODS_STATE_NO_IMAGE:
-        return "no image";
+        return "not installed - no image";
     case RS_PCMODS_STATE_MALFORMED:
-        return "invalid package";
+        return "not installed - invalid package";
+    case RS_PCMODS_STATE_INSTALLED:
+        return "installed";
+    case RS_PCMODS_STATE_INSTALL_FAILED:
+        return "install failed";
     default:
         return "unknown state";
     }
@@ -101,7 +107,7 @@ void appendSizeMb(TextWriter &out, uint64_t bytes) {
     out.append(whole).append('.').append(static_cast<uint32_t>(tenth)).append(" MB");
 }
 
-void writeInvalidBlock(TextWriter &out) { out.append("plan unavailable (invalid block)"); }
+void writeInvalidBlock(TextWriter &out) { out.append("install status unavailable (invalid block)"); }
 void writeNoMods(TextWriter &out) { out.append("No PC mods installed"); }
 void writeRawNote(TextWriter &out) { out.append("Raw PC files need host conversion"); }
 void writeSource(TextWriter &out) { out.append("/data/rs/staged"); }
@@ -111,14 +117,7 @@ void writeAutoLoad(TextWriter &out) {
         out.append("off - safe mode");
         return;
     }
-    uint32_t ready = 0;
-    for (uint32_t i = 0; i < page_count; i++) {
-        const RsPcModsRecord *rec = rs_pcmods_record(page_block, i);
-        if (rec && rec->state == RS_PCMODS_STATE_READY) {
-            ready++;
-        }
-    }
-    out.append(ready, " planned");
+    out.append("on");
 }
 
 void writeSafeMode(TextWriter &out) {
@@ -129,8 +128,50 @@ void writeRawFiles(TextWriter &out) {
     out.append(page_valid && (page_flags & RS_PCMODS_FLAG_RAW_FILES) != 0u ? "need host conversion" : "none");
 }
 
-void writePlanState(TextWriter &out) {
-    out.append(page_valid && (page_flags & RS_PCMODS_FLAG_PLAN_COMPLETE) != 0u ? "complete" : "not complete");
+struct PcModCounts {
+    uint32_t installed = 0;
+    uint32_t failed = 0;
+    uint32_t notInstalled = 0;
+};
+
+PcModCounts countMods(const RsPcModsBlock *block, uint32_t count) {
+    PcModCounts counts;
+    if (block == nullptr) {
+        return counts;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        const RsPcModsRecord *rec = rs_pcmods_record(block, i);
+        if (!rec) {
+            continue;
+        }
+        if (rec->state == RS_PCMODS_STATE_INSTALLED) {
+            counts.installed++;
+        } else if (rec->state == RS_PCMODS_STATE_INSTALL_FAILED) {
+            counts.failed++;
+        } else {
+            counts.notInstalled++;
+        }
+    }
+    return counts;
+}
+
+void writeInstallState(TextWriter &out) {
+    if (!page_valid) {
+        out.append("unavailable");
+        return;
+    }
+    if (page_count == 0u) {
+        out.append("no mods");
+        return;
+    }
+    const PcModCounts counts = countMods(page_block, page_count);
+    out.append(counts.installed, " installed");
+    if (counts.failed > 0u) {
+        out.append(", ", counts.failed, " failed");
+    }
+    if (counts.notInstalled > 0u) {
+        out.append(", ", counts.notInstalled, " not installed");
+    }
 }
 
 template <uint32_t I> void writeModAt(TextWriter &out) {
@@ -197,7 +238,7 @@ void openPcMods(const Page & /*page*/) {
     page_items[row++] = Info("Auto-load", writeAutoLoad).icon(icons::backpack);
     page_items[row++] = Info("Safe mode", writeSafeMode);
     page_items[row++] = Info("Raw PC files", writeRawFiles);
-    page_items[row++] = Info("Plan", writePlanState);
+    page_items[row++] = Info("Install", writeInstallState);
     page_items[row++] = Info("Source", writeSource);
 
     for (uint32_t i = 0; i < count && row < kMaxItems; i++) {
@@ -227,7 +268,7 @@ void writePcModsStatus(TextWriter &out) {
     uint32_t count = 0;
     uint32_t flags = 0;
     if (!readBlock(pcHost(), block, count, flags)) {
-        out.append("plan unavailable");
+        out.append("install status unavailable");
         return;
     }
     if (hostSafeMode() || (flags & RS_PCMODS_FLAG_SAFE_MODE) != 0u) {
@@ -238,14 +279,11 @@ void writePcModsStatus(TextWriter &out) {
         out.append("no PC mods");
         return;
     }
-    uint32_t ready = 0;
-    for (uint32_t i = 0; i < count; i++) {
-        const RsPcModsRecord *rec = rs_pcmods_record(block, i);
-        if (rec && rec->state == RS_PCMODS_STATE_READY) {
-            ready++;
-        }
+    const PcModCounts counts = countMods(block, count);
+    out.append(counts.installed, " installed / ", count, count == 1u ? " mod" : " mods");
+    if (counts.failed > 0u) {
+        out.append(", ", counts.failed, " failed");
     }
-    out.append(ready, " planned / ", count, count == 1u ? " mod" : " mods");
 }
 
 Page pcModsPage = {.title = "PC mods", .items = page_items, .opened = openPcMods};

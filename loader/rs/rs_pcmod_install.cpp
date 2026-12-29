@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "rs/rs_pcmod_install.hpp"
 
+#include "rs_pcmods_block_builder.hpp"
+
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -388,43 +391,61 @@ bool installPcModImages(const PcModPlan &pcPlan, uint64_t coreRegion,
 
     const uint64_t page = RS_PCMODS_GUEST_PAGE_SIZE;
     const uint64_t cap = pcPlan.memory_cap_bytes;
+    result.outcomes.assign(pcPlan.mods.size(), PcModInstallOutcome{});
 
     for (size_t modIndex = 0; modIndex < pcPlan.mods.size(); modIndex++) {
         const PcModPlanMod &mod = pcPlan.mods[modIndex];
+        PcModInstallOutcome &outcome = result.outcomes[modIndex];
         if (mod.state != RS_PCMODS_STATE_READY) {
             continue;
         }
         if (modIndex >= RS_PCMODS_GUEST_MAX_MODS) {
-            logInstall(ops, "pcmods: " + mod.id + " skipped: too many mods for the guest block");
+            outcome.state = PcModInstallOutcomeFailed;
+            outcome.reason = "too many mods for the guest block";
+            logInstall(ops, "pcmods: " + mod.id + " skipped: " + outcome.reason);
             continue;
         }
 
         std::vector<uint8_t> file;
         std::string error;
         if (!ops.read_package(ops.ctx, mod.id, file, error)) {
-            logInstall(ops, "pcmods: " + mod.id + " package refused: " + error);
+            outcome.state = PcModInstallOutcomeFailed;
+            outcome.reason = error.empty() ? "package refused" : "package refused: " + error;
+            logInstall(ops, "pcmods: " + mod.id + " " + outcome.reason);
             continue;
         }
         pcm::PcmPackage pkg;
         pcm::PcmStatus status = pcm::parse_package(file.data(), file.size(), pkg, &error);
         if (status != pcm::PcmStatus::Ok) {
-            logInstall(ops, "pcmods: " + mod.id + " package parse failed: " +
-                                std::string(pcm::pcm_status_name(status)) + " " + error);
+            outcome.state = PcModInstallOutcomeFailed;
+            outcome.reason = "package parse failed: " + std::string(pcm::pcm_status_name(status));
+            if (!error.empty()) {
+                outcome.reason += " " + error;
+            }
+            logInstall(ops, "pcmods: " + mod.id + " " + outcome.reason);
             continue;
         }
         status = pcm::verify_package(file.data(), file.size(), pkg, &error);
         if (status != pcm::PcmStatus::Ok) {
-            logInstall(ops, "pcmods: " + mod.id + " package verify failed: " +
-                                std::string(pcm::pcm_status_name(status)) + " " + error);
+            outcome.state = PcModInstallOutcomeFailed;
+            outcome.reason = "package verify failed: " + std::string(pcm::pcm_status_name(status));
+            if (!error.empty()) {
+                outcome.reason += " " + error;
+            }
+            logInstall(ops, "pcmods: " + mod.id + " " + outcome.reason);
             continue;
         }
         if (pkg.id != mod.id) {
-            logInstall(ops, "pcmods: " + mod.id + " package id mismatch");
+            outcome.state = PcModInstallOutcomeFailed;
+            outcome.reason = "package id mismatch";
+            logInstall(ops, "pcmods: " + mod.id + " " + outcome.reason);
             continue;
         }
         if (pkg.images.empty() ||
             static_cast<uint64_t>(block.image_count) + pkg.images.size() > RS_PCMODS_GUEST_MAX_IMAGES) {
-            logInstall(ops, "pcmods: " + mod.id + " skipped: image count does not fit the guest block");
+            outcome.state = PcModInstallOutcomeFailed;
+            outcome.reason = "image count does not fit the guest block";
+            logInstall(ops, "pcmods: " + mod.id + " skipped: " + outcome.reason);
             continue;
         }
 
@@ -441,24 +462,29 @@ bool installPcModImages(const PcModPlan &pcPlan, uint64_t coreRegion,
             packageBytes += allocation;
         }
         if (!sizesOk || result.allocated_bytes > cap || packageBytes > cap - result.allocated_bytes) {
-            logInstall(ops, "pcmods: " + mod.id + " skipped: image sizes exceed the memory cap");
+            outcome.state = PcModInstallOutcomeFailed;
+            outcome.reason = "image sizes exceed the memory cap";
+            logInstall(ops, "pcmods: " + mod.id + " skipped: " + outcome.reason);
             continue;
         }
 
         std::vector<PendingGuestImage> pending;
         pending.reserve(pkg.images.size());
         bool packageFailed = false;
+        std::string failureReason;
         for (size_t imageIndex = 0; imageIndex < pkg.images.size(); imageIndex++) {
             const pcm::PcmImage &image = pkg.images[imageIndex];
             uint64_t allocation = 0;
             if (!pcModsImageAllocationSize(image, static_cast<uint32_t>(page),
                                            kPcModsGuestMaxImageBytes, &allocation)) {
+                failureReason = "image size is invalid";
                 packageFailed = true;
                 break;
             }
             if (result.allocated_bytes > cap || allocation > cap - result.allocated_bytes) {
+                failureReason = "memory cap reached";
                 logInstall(ops, "pcmods: " + mod.id + " image " + image.name +
-                                    " skipped: memory cap reached");
+                                    " skipped: " + failureReason);
                 packageFailed = true;
                 break;
             }
@@ -475,13 +501,15 @@ bool installPcModImages(const PcModPlan &pcPlan, uint64_t coreRegion,
             }
             if (!roomClean) {
                 result.fatal = true;
+                outcome.state = PcModInstallOutcomeFailed;
+                outcome.reason = "memory room or pad slot is not clean";
                 logInstall(ops, "pcmods: " + mod.id + " image " + image.name +
-                                    " stopped: memory room or pad slot is not clean");
+                                    " stopped: " + outcome.reason);
                 return false;
             }
             if (!got || base == 0 || base % page != 0) {
-                logInstall(ops, "pcmods: " + mod.id + " image " + image.name +
-                                    " could not get usable memory");
+                failureReason = "could not get usable memory";
+                logInstall(ops, "pcmods: " + mod.id + " image " + image.name + " " + failureReason);
                 packageFailed = true;
                 break;
             }
@@ -492,8 +520,11 @@ bool installPcModImages(const PcModPlan &pcPlan, uint64_t coreRegion,
             status = pcm::layout_image(pkg, imageIndex, base, static_cast<uint32_t>(page),
                                        &resolveGuestImport, &resolveContext, prepared, &layoutError);
             if (status != pcm::PcmStatus::Ok) {
-                logInstall(ops, "pcmods: " + mod.id + " image " + image.name + " layout failed: " +
-                                    std::string(pcm::pcm_status_name(status)) + " " + layoutError);
+                failureReason = "layout failed: " + std::string(pcm::pcm_status_name(status));
+                if (!layoutError.empty()) {
+                    failureReason += " " + layoutError;
+                }
+                logInstall(ops, "pcmods: " + mod.id + " image " + image.name + " " + failureReason);
                 packageFailed = true;
                 break;
             }
@@ -501,14 +532,14 @@ bool installPcModImages(const PcModPlan &pcPlan, uint64_t coreRegion,
                 prepared.bytes.empty() || prepared.bytes.size() > allocation ||
                 !pcModsValidProtectionRuns(prepared.protections, allocation, prepared.bytes.size(),
                                            static_cast<uint32_t>(page))) {
-                logInstall(ops, "pcmods: " + mod.id + " image " + image.name +
-                                    " layout result is not safe");
+                failureReason = "layout result is not safe";
+                logInstall(ops, "pcmods: " + mod.id + " image " + image.name + " " + failureReason);
                 packageFailed = true;
                 break;
             }
             if (!ops.write(ops.ctx, base, prepared.bytes)) {
-                logInstall(ops, "pcmods: " + mod.id + " image " + image.name +
-                                    " could not be written or read back");
+                failureReason = "could not write or read back";
+                logInstall(ops, "pcmods: " + mod.id + " image " + image.name + " " + failureReason);
                 packageFailed = true;
                 break;
             }
@@ -520,8 +551,8 @@ bool installPcModImages(const PcModPlan &pcPlan, uint64_t coreRegion,
                 }
             }
             if (!protectOk) {
-                logInstall(ops, "pcmods: " + mod.id + " image " + image.name +
-                                    " could not be protected as planned");
+                failureReason = "could not protect as planned";
+                logInstall(ops, "pcmods: " + mod.id + " image " + image.name + " " + failureReason);
                 packageFailed = true;
                 break;
             }
@@ -529,7 +560,9 @@ bool installPcModImages(const PcModPlan &pcPlan, uint64_t coreRegion,
                                prepared.has_entry && prepared.entry_rva != 0});
         }
         if (packageFailed) {
-            logInstall(ops, "pcmods: " + mod.id + " skipped after an image failed");
+            outcome.state = PcModInstallOutcomeFailed;
+            outcome.reason = failureReason.empty() ? "image failed" : failureReason;
+            logInstall(ops, "pcmods: " + mod.id + " skipped after an image failed: " + outcome.reason);
             continue;
         }
 
@@ -544,15 +577,74 @@ bool installPcModImages(const PcModPlan &pcPlan, uint64_t coreRegion,
         }
         if (!added) {
             block.image_count = before;
-            logInstall(ops, "pcmods: " + mod.id + " skipped: guest descriptor rejected");
+            outcome.state = PcModInstallOutcomeFailed;
+            outcome.reason = "guest descriptor rejected";
+            logInstall(ops, "pcmods: " + mod.id + " skipped: " + outcome.reason);
             continue;
         }
+        outcome.state = PcModInstallOutcomeInstalled;
+        outcome.installed_images = static_cast<uint32_t>(pending.size());
+        outcome.reason.clear();
         result.installed_mods++;
         result.installed_images += static_cast<uint32_t>(pending.size());
         logInstall(ops, "pcmods: " + mod.id + " installed " + std::to_string(pending.size()) +
                             " image(s), " + std::to_string(packageBytes) + " bytes");
     }
     return true;
+}
+
+std::vector<uint8_t> buildPcModsResultBlock(const PcModPlan &pcPlan, const PcModInstallResult &result) {
+    if (result.outcomes.size() != pcPlan.mods.size()) {
+        return {};
+    }
+    const size_t count = std::min(pcPlan.mods.size(), static_cast<size_t>(RS_PCMODS_MAX));
+    std::vector<RsPcModsBlockItem> items;
+    std::vector<std::string> reasons(count);
+    items.reserve(count);
+    for (size_t i = 0; i < count; i++) {
+        const PcModPlanMod &mod = pcPlan.mods[i];
+        const PcModInstallOutcome &outcome = result.outcomes[i];
+        uint32_t state = RS_PCMODS_STATE_INSTALL_FAILED;
+        uint32_t images = std::min(mod.image_count, RS_PCMODS_MAX_IMAGES);
+        if (mod.state != RS_PCMODS_STATE_READY) {
+            state = (mod.state <= RS_PCMODS_STATE_MALFORMED && mod.state != RS_PCMODS_STATE_READY)
+                        ? mod.state
+                        : RS_PCMODS_STATE_MALFORMED;
+            reasons[i] = outcome.reason.empty() ? mod.reason : outcome.reason;
+        } else if (outcome.state == PcModInstallOutcomeInstalled) {
+            state = RS_PCMODS_STATE_INSTALLED;
+            images = std::min(outcome.installed_images, RS_PCMODS_MAX_IMAGES);
+        } else {
+            state = RS_PCMODS_STATE_INSTALL_FAILED;
+            reasons[i] = outcome.reason.empty() ? "install result missing" : outcome.reason;
+        }
+        RsPcModsBlockItem item;
+        item.id = mod.id.c_str();
+        item.name = mod.name.c_str();
+        item.version = mod.version.c_str();
+        item.reason = reasons[i].c_str();
+        item.state = state;
+        item.image_count = images;
+        item.file_count = mod.file_count;
+        item.image_bytes = mod.memory_bytes;
+        item.package_bytes = mod.package_bytes;
+        items.push_back(item);
+    }
+    uint32_t flags = RS_PCMODS_FLAG_INSTALL_RESULT | RS_PCMODS_FLAG_PLAN_COMPLETE;
+    if (pcPlan.safe_mode) {
+        flags |= RS_PCMODS_FLAG_SAFE_MODE;
+    }
+    if (pcPlan.raw_files_found || !pcPlan.raw.empty()) {
+        flags |= RS_PCMODS_FLAG_RAW_FILES;
+    }
+    std::vector<uint8_t> block =
+        rs_pcmods_build_block(items.data(), static_cast<uint32_t>(count), flags);
+    if (block.empty() ||
+        !rs_pcmods_result_valid(reinterpret_cast<const RsPcModsBlock *>(block.data()),
+                                static_cast<uint32_t>(block.size()))) {
+        return {};
+    }
+    return block;
 }
 
 } // namespace rs

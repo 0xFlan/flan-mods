@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "rs/rs_pcmod_plan.hpp"
 
+#include "rs_pcmods_block_builder.hpp"
+
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -45,19 +47,6 @@ uint32_t load_u32_le(const uint8_t *p) {
 uint64_t load_u64_le(const uint8_t *p) {
     return static_cast<uint64_t>(load_u32_le(p)) |
            (static_cast<uint64_t>(load_u32_le(p + 4)) << 32);
-}
-
-void write_u32(std::vector<uint8_t> &block, size_t off, uint32_t value) {
-    block[off + 0] = static_cast<uint8_t>(value & 0xffu);
-    block[off + 1] = static_cast<uint8_t>((value >> 8) & 0xffu);
-    block[off + 2] = static_cast<uint8_t>((value >> 16) & 0xffu);
-    block[off + 3] = static_cast<uint8_t>((value >> 24) & 0xffu);
-}
-
-void write_u64(std::vector<uint8_t> &block, size_t off, uint64_t value) {
-    for (size_t i = 0; i < 8; i++) {
-        block[off + i] = static_cast<uint8_t>((value >> (8u * i)) & 0xffu);
-    }
 }
 
 std::string lower_ascii(const std::string &text) {
@@ -2219,17 +2208,6 @@ uint64_t rounded_image_bytes(const PcModPackageInfo &meta) {
     return total;
 }
 
-uint32_t append_block_string(std::vector<uint8_t> &block, const std::string &text, size_t max_bytes) {
-    const std::string capped = cap_utf8(text, max_bytes);
-    if (capped.empty()) {
-        return 0u;
-    }
-    const uint32_t off = static_cast<uint32_t>(block.size());
-    block.insert(block.end(), capped.begin(), capped.end());
-    block.push_back(0);
-    return off;
-}
-
 } // namespace
 
 /* ---- Public package metadata reader ------------------------------------- */
@@ -2615,43 +2593,32 @@ PcModPlan buildPcModPlan(const PcModPlanOptions &options) {
 }
 
 std::vector<uint8_t> buildPcModsBlock(const PcModPlan &plan) {
-    std::vector<uint8_t> block(RS_PCMODS_BLOCK_MIN_BYTES, 0);
-    write_u32(block, 0, RS_PCMODS_BLOCK_MAGIC);
-    write_u32(block, 4, RS_PCMODS_BLOCK_VERSION);
-    write_u32(block, 16, RS_PCMODS_FLAG_PLAN_COMPLETE |
-                             (plan.safe_mode ? RS_PCMODS_FLAG_SAFE_MODE : 0u) |
-                             (plan.raw_files_found || !plan.raw.empty() ? RS_PCMODS_FLAG_RAW_FILES : 0u));
-    write_u32(block, 20, 0);
     const size_t count = std::min(plan.mods.size(), static_cast<size_t>(RS_PCMODS_MAX));
+    std::vector<RsPcModsBlockItem> items;
+    items.reserve(count);
     for (size_t i = 0; i < count; i++) {
         const PcModPlanMod &mod = plan.mods[i];
-        const std::string id = mod.id.empty() ? std::string("mod") : mod.id;
-        const std::string name = mod.name.empty() ? id : mod.name;
-        const uint32_t id_off = append_block_string(block, id, RS_PCMODS_MAX_ID_BYTES);
-        const uint32_t name_off = append_block_string(block, name, RS_PCMODS_MAX_NAME_BYTES);
-        const uint32_t version_off = append_block_string(block, mod.version, RS_PCMODS_MAX_VERSION_BYTES);
-        const uint32_t reason_off = append_block_string(block, mod.reason, RS_PCMODS_MAX_REASON_BYTES);
-        if (block.size() > RS_PCMODS_BLOCK_MAX_BYTES) {
-            return {};
-        }
-        const size_t rec = RS_PCMODS_RECORDS_OFF + i * RS_PCMODS_RECORD_SIZE;
-        write_u32(block, rec + 0, id_off);
-        write_u32(block, rec + 4, name_off);
-        write_u32(block, rec + 8, version_off);
-        write_u32(block, rec + 12, reason_off);
-        write_u32(block, rec + 16, mod.state <= RS_PCMODS_STATE_MAX ? mod.state : RS_PCMODS_STATE_MALFORMED);
-        write_u32(block, rec + 20, 0);
-        write_u32(block, rec + 24, std::min(mod.image_count, RS_PCMODS_MAX_IMAGES));
-        write_u32(block, rec + 28, mod.file_count);
-        write_u64(block, rec + 32, mod.memory_bytes);
-        write_u64(block, rec + 40, mod.package_bytes);
-        write_u32(block, rec + 48, 0);
-        write_u32(block, rec + 52, 0);
-        write_u32(block, rec + 56, 0);
-        write_u32(block, rec + 60, 0);
+        RsPcModsBlockItem item;
+        item.id = mod.id.c_str();
+        item.name = mod.name.c_str();
+        item.version = mod.version.c_str();
+        item.reason = mod.reason.c_str();
+        item.state = mod.state <= RS_PCMODS_STATE_MALFORMED ? mod.state : RS_PCMODS_STATE_MALFORMED;
+        item.image_count = mod.image_count;
+        item.file_count = mod.file_count;
+        item.image_bytes = mod.memory_bytes;
+        item.package_bytes = mod.package_bytes;
+        items.push_back(item);
     }
-    write_u32(block, 8, static_cast<uint32_t>(block.size()));
-    write_u32(block, 12, static_cast<uint32_t>(count));
+    const uint32_t flags = RS_PCMODS_FLAG_PLAN_COMPLETE |
+                           (plan.safe_mode ? RS_PCMODS_FLAG_SAFE_MODE : 0u) |
+                           (plan.raw_files_found || !plan.raw.empty() ? RS_PCMODS_FLAG_RAW_FILES : 0u);
+    std::vector<uint8_t> block =
+        rs_pcmods_build_block(items.data(), static_cast<uint32_t>(count), flags);
+    if (!block.empty() && !rs_pcmods_valid(reinterpret_cast<const RsPcModsBlock *>(block.data()),
+                                          static_cast<uint32_t>(block.size()))) {
+        return {};
+    }
     return block;
 }
 

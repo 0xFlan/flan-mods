@@ -128,7 +128,7 @@ start VIModLoader, kill it, or share the session with it.
 | `pcm/game/` (new) | Console-side PC host: package staging, game memory allocation, image copy and protection, shim callbacks, mod scheduler, file-proxy client, status reporting. Console-linked code is GPL-3.0-or-later. This is our own code. |
 | `pcm/shim/` | Replace stub callbacks with real PS5 callbacks for file I/O, timing, threads, memory, input, drawing, GDI+ and ViceHook game calls. Start with the APIs Kerosene and Homestead need. |
 | `loader/rs/` | Package discovery, load planner, memory budget, hook-conflict checks, file-proxy server, plan file and safe-mode handling. |
-| `menu/console/` | Add a PC Mods page that shows the plan and each mod's status. Auto-start valid mods; no manual launch is required. |
+| `menu/console/` | Add a PC Mods page that shows each mod's real install result: installed, install failed with the failure reason, or not installed. Fail closed if the loader result block is missing. Auto-start valid mods; no manual launch is required. |
 | `host/rs/` | Keep file and network access out of the core. PC mod status and controls cross through the existing shared block. |
 
 ## First step: host-only preflight planner

@@ -10,8 +10,11 @@
 #include "rs_decl_calls.h"
 #include "rs_host.h"
 #include "rs_mods_block.h"
+#include "rs_pcmods_block.h"
+#include "rs_pcmods_block_builder.hpp"
 
 #include <cstring>
+#include <string>
 #include <vector>
 
 using namespace ol;
@@ -225,6 +228,37 @@ std::vector<uint8_t> make_catalog_block(const CatalogDef *defs, uint32_t count, 
     return b;
 }
 
+struct PcModDef {
+    const char *id;
+    const char *name;
+    uint32_t state;
+    const char *reason;
+};
+
+std::vector<uint8_t> make_pcmods_block(const PcModDef *defs, uint32_t count, uint32_t flags) {
+    const uint32_t n = count < RS_PCMODS_MAX ? count : RS_PCMODS_MAX;
+    std::vector<RsPcModsBlockItem> items;
+    items.reserve(n);
+    for (uint32_t i = 0; i < n; i++) {
+        RsPcModsBlockItem item;
+        item.id = defs[i].id;
+        item.name = defs[i].name;
+        item.version = "";
+        item.reason = defs[i].reason;
+        item.state = defs[i].state;
+        item.image_count = 1;
+        items.push_back(item);
+    }
+    return rs_pcmods_build_block(items.data(), n, flags);
+}
+
+void attach_pcmods(std::vector<uint8_t> &storage, uint32_t count, uint32_t flags) {
+    test::game.host.rsPcMods = storage.data();
+    test::game.host.rsPcModsSize = storage.size();
+    test::game.host.rsPcModsCount = count;
+    test::game.host.rsPcModsFlags = flags;
+}
+
 void attach_catalog(std::vector<uint8_t> &storage, uint32_t count) {
     test::game.host.rsCatalog = reinterpret_cast<const RsCatalogBlock *>(storage.data());
     test::game.host.rsCatalogSize = storage.size();
@@ -416,6 +450,130 @@ TEST(rsBrowserSafeModeBlocksStage) {
     test::press(buttons::circle);
     test::press(buttons::circle);
     CHECK(test::shows("BROWSE MODS"));
+}
+
+TEST(rsPcModsPageShowsInstallResultNotPlanState) {
+    test::start();
+    const PcModDef defs[] = {
+        {"good", "Good Mod", RS_PCMODS_STATE_INSTALLED, ""},
+        {"bad", "Bad Mod", RS_PCMODS_STATE_INSTALL_FAILED, "could not write image"},
+        {"blocked", "Blocked Mod", RS_PCMODS_STATE_NEEDS_VISE, "needs VISE/Luau"},
+    };
+    const uint32_t flags = RS_PCMODS_FLAG_PLAN_COMPLETE | RS_PCMODS_FLAG_INSTALL_RESULT;
+    std::vector<uint8_t> storage = make_pcmods_block(defs, 3, flags);
+    CHECK(!storage.empty());
+    CHECK(rs_pcmods_result_valid(reinterpret_cast<const RsPcModsBlock *>(storage.data()),
+                                 static_cast<uint32_t>(storage.size())));
+    attach_pcmods(storage, 3, flags);
+    test::openMenu();
+    CHECK(test::choose("Mods"));
+    CHECK(test::choose("PC mods"));
+    CHECK(test::select("Install"));
+    CHECK(test::shows("1 installed, 1 failed, 1 not installed"));
+    CHECK(test::select("Good Mod"));
+    CHECK(test::shows("installed - 0.0 MB"));
+    CHECK(test::select("Bad Mod"));
+    CHECK(test::shows("install failed - 0.0 MB - could not write image"));
+    CHECK(test::select("Blocked Mod"));
+    CHECK(test::shows("not installed - needs VISE"));
+    CHECK(!test::shows("planned"));
+}
+
+TEST(rsPcModsStatusShowsInstallCounts) {
+    test::start();
+    const PcModDef defs[] = {
+        {"good", "Good Mod", RS_PCMODS_STATE_INSTALLED, ""},
+        {"bad", "Bad Mod", RS_PCMODS_STATE_INSTALL_FAILED, "could not write image"},
+    };
+    const uint32_t flags = RS_PCMODS_FLAG_PLAN_COMPLETE | RS_PCMODS_FLAG_INSTALL_RESULT;
+    std::vector<uint8_t> storage = make_pcmods_block(defs, 2, flags);
+    attach_pcmods(storage, 2, flags);
+    test::openMenu();
+    CHECK(test::choose("Status / Logs"));
+    CHECK(test::shows("1 installed / 2 mods, 1 failed"));
+    CHECK(!test::shows("planned"));
+}
+
+TEST(rsPcModsPageRejectsPlanOnlyBlock) {
+    test::start();
+    const PcModDef defs[] = {{"ready", "Ready Mod", RS_PCMODS_STATE_READY, "ready to install"}};
+    const uint32_t flags = RS_PCMODS_FLAG_PLAN_COMPLETE;
+    std::vector<uint8_t> storage = make_pcmods_block(defs, 1, flags);
+    attach_pcmods(storage, 1, flags);
+    test::openMenu();
+    CHECK(test::choose("Mods"));
+    CHECK(test::choose("PC mods"));
+    CHECK(test::shows("install status unavailable"));
+    CHECK(!test::shows("planned"));
+    CHECK(!test::shows("ready to install"));
+}
+
+TEST(rsPcModsPageHandlesZeroAndSafeModeResults) {
+    {
+        test::start();
+        const uint32_t flags = RS_PCMODS_FLAG_PLAN_COMPLETE | RS_PCMODS_FLAG_INSTALL_RESULT;
+        std::vector<uint8_t> storage = make_pcmods_block(nullptr, 0, flags);
+        CHECK(!storage.empty());
+        if (storage.empty()) {
+            return;
+        }
+        const auto *block = reinterpret_cast<const RsPcModsBlock *>(storage.data());
+        CHECK(rs_pcmods_result_valid(block, static_cast<uint32_t>(storage.size())));
+        attach_pcmods(storage, 0, flags);
+        test::openMenu();
+        CHECK(test::choose("Mods"));
+        CHECK(test::choose("PC mods"));
+        CHECK(test::select("Install"));
+        CHECK(test::shows("no mods"));
+        CHECK(test::select("Mods"));
+        CHECK(test::shows("No PC mods installed"));
+        CHECK(!test::shows("planned"));
+    }
+    {
+        test::start();
+        const PcModDef defs[] = {{"safe", "Safe Mod", RS_PCMODS_STATE_SAFE_MODE, "safe mode"}};
+        const uint32_t flags = RS_PCMODS_FLAG_PLAN_COMPLETE | RS_PCMODS_FLAG_SAFE_MODE |
+                               RS_PCMODS_FLAG_INSTALL_RESULT;
+        std::vector<uint8_t> storage = make_pcmods_block(defs, 1, flags);
+        CHECK(!storage.empty());
+        if (storage.empty()) {
+            return;
+        }
+        const auto *block = reinterpret_cast<const RsPcModsBlock *>(storage.data());
+        CHECK(rs_pcmods_result_valid(block, static_cast<uint32_t>(storage.size())));
+        attach_pcmods(storage, 1, flags);
+        test::openMenu();
+        CHECK(test::choose("Mods"));
+        CHECK(test::choose("PC mods"));
+        CHECK(test::select("Auto-load"));
+        CHECK(test::shows("off - safe mode"));
+        CHECK(test::select("Install"));
+        CHECK(test::shows("0 installed, 1 not installed"));
+        CHECK(!test::shows("planned"));
+    }
+}
+
+TEST(rsPcModsResultBlockTruncatesReasonAtUtf8Boundary) {
+    std::string longReason;
+    for (int i = 0; i < 60; i++) {
+        longReason += "\xE2\x82\xAC";
+    }
+    const PcModDef defs[] = {{"bad", "Bad Mod", RS_PCMODS_STATE_INSTALL_FAILED, longReason.c_str()}};
+    const uint32_t flags = RS_PCMODS_FLAG_PLAN_COMPLETE | RS_PCMODS_FLAG_INSTALL_RESULT;
+    std::vector<uint8_t> storage = make_pcmods_block(defs, 1, flags);
+    CHECK(!storage.empty());
+    if (storage.empty()) {
+        return;
+    }
+    const auto *block = reinterpret_cast<const RsPcModsBlock *>(storage.data());
+    CHECK(rs_pcmods_result_valid(block, static_cast<uint32_t>(storage.size())));
+    const RsPcModsRecord *rec = rs_pcmods_record(block, 0);
+    CHECK(rec != nullptr);
+    if (rec) {
+        const std::string got(rs_pcmods_string(block, rec->reason_off));
+        CHECK(got.size() == 159u);
+        CHECK(got == longReason.substr(0, 159));
+    }
 }
 
 TEST(rsModsPageListsModsAndOpensGeneratedPage) {

@@ -92,11 +92,25 @@ struct PcModInstallOps {
     void (*log)(void *ctx, const char *text) = nullptr;
 };
 
+enum PcModInstallOutcomeState : uint32_t {
+    PcModInstallOutcomeNotAttempted = 0, /* plan state was not READY */
+    PcModInstallOutcomeInstalled = 1,
+    PcModInstallOutcomeFailed = 2,
+};
+
+/* One plan mod's real install outcome.  `reason` is non-empty for failures. */
+struct PcModInstallOutcome {
+    uint32_t state = PcModInstallOutcomeNotAttempted;
+    uint32_t installed_images = 0;
+    std::string reason;
+};
+
 struct PcModInstallResult {
     uint64_t allocated_bytes = 0; /* all allocations, including failed packages */
     uint32_t installed_mods = 0;
     uint32_t installed_images = 0;
     bool fatal = false; /* room or pad slot was not clean; stop before fills */
+    std::vector<PcModInstallOutcome> outcomes; /* one per pcPlan.mods entry, aligned by index */
 };
 
 /* Installs every READY mod in `pcPlan` into simulation memory through `ops`.
@@ -108,5 +122,12 @@ struct PcModInstallResult {
 bool installPcModImages(const PcModPlan &pcPlan, uint64_t coreRegion,
                         const PcModGuestImportTable &guestImports, RsPcModsGuestBlock &block,
                         const PcModInstallOps &ops, PcModInstallResult &result);
+
+/* Builds the block that the menu reads after install.  It uses the plan's
+ * metadata and the real install outcomes: READY mods become INSTALLED or
+ * INSTALL_FAILED, and plan-blocked mods keep their non-READY blocked state.
+ * Returns an empty vector when outcomes do not align with the plan or the
+ * result block is not valid. */
+std::vector<uint8_t> buildPcModsResultBlock(const PcModPlan &pcPlan, const PcModInstallResult &result);
 
 } // namespace rs

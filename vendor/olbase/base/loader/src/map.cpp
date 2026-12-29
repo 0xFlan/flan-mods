@@ -605,6 +605,10 @@ const char *pcModStateName(uint32_t state) {
         return "no-image";
     case RS_PCMODS_STATE_MALFORMED:
         return "malformed";
+    case RS_PCMODS_STATE_INSTALLED:
+        return "installed";
+    case RS_PCMODS_STATE_INSTALL_FAILED:
+        return "install-failed";
     default:
         return "unknown";
     }
@@ -942,8 +946,11 @@ LoadedMenu loadMenu(const Game &game, bool safeMode) {
     writePcModsReport(pcPlan, plan.pcmods);
 
     plan.settings.resize(std::min(plan.settings.size(), size_t{SharedBlock::settingsCapacity}));
+    /* The loader rebuilds the PC-mod block after install, so reserve its full
+     * fixed maximum for the region; the rebuilt block can be larger than the
+     * pre-install plan block. */
     plan.at = Layout::of(game, plan.settings.size() + 1, plan.mods.size(), plan.catalog.size(),
-                         plan.pcmods.size(), sizeof(RsPcModsGuestBlock));
+                         RS_PCMODS_BLOCK_MAX_BYTES, sizeof(RsPcModsGuestBlock));
     if (plan.clock == 0) {
         log("map: sceKernelGetProcessTime not found, and without a clock the menu cannot tell a pause");
         return {.result = LoadResult::NotTried};
@@ -989,6 +996,33 @@ LoadedMenu loadMenu(const Game &game, bool safeMode) {
         log("pcmods: the game ended while images were installed");
         return {.result = LoadResult::LeftOver};
     }
+    /* Rebuild the block with the real install result. The page rejects a block
+     * without this flag or with READY states, so a failed package can never
+     * look planned or ready. */
+    plan.pcmods = rs::buildPcModsResultBlock(pcPlan, installResult);
+    if (plan.pcmods.empty() ||
+        !rs_pcmods_result_valid(reinterpret_cast<const RsPcModsBlock *>(plan.pcmods.data()),
+                                static_cast<uint32_t>(plan.pcmods.size()))) {
+        log("pcmods: install result block could not be built; PC mods status will be unavailable");
+        plan.pcmods.clear();
+        plan.pcmodsCount = 0;
+        plan.pcmodsFlags = 0;
+    } else {
+        plan.pcmodsCount =
+            static_cast<uint32_t>(std::min(pcPlan.mods.size(), static_cast<size_t>(RS_PCMODS_MAX)));
+        plan.pcmodsFlags = RS_PCMODS_FLAG_INSTALL_RESULT | RS_PCMODS_FLAG_PLAN_COMPLETE |
+                           (pcPlan.safe_mode ? RS_PCMODS_FLAG_SAFE_MODE : 0u) |
+                           (pcPlan.raw_files_found || !pcPlan.raw.empty() ? RS_PCMODS_FLAG_RAW_FILES : 0u);
+    }
+    uint32_t pcInstallFailed = 0;
+    for (const rs::PcModInstallOutcome &outcome : installResult.outcomes) {
+        if (outcome.state == rs::PcModInstallOutcomeFailed) {
+            pcInstallFailed++;
+        }
+    }
+    log("pcmods: install result: ", installResult.installed_mods, " installed, ", pcInstallFailed,
+        " failed, ", pcPlan.mods.size() - installResult.installed_mods - pcInstallFailed,
+        " not installed");
     rs::pcModsGuestBlockBytes(guestBlock, plan.guest);
     plan.guestCount = guestBlock.image_count;
     log("pcmods: ", installResult.installed_images, " image(s) installed for the guest");
